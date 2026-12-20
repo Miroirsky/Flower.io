@@ -1,4 +1,5 @@
 import './styles/main.css';
+import './styles/ui.css';
 import { Game } from './game/Game';
 
 async function bootstrap(): Promise<void> {

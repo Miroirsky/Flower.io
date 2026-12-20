@@ -2,8 +2,15 @@ import { Application } from 'pixi.js';
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
+import { CombatSystem } from '../systems/CombatSystem';
+import { EnemySystem } from '../systems/EnemySystem';
 import { InputManager } from '../systems/InputManager';
+import { InventoryManager } from '../systems/InventoryManager';
 import { MovementSystem } from '../systems/MovementSystem';
+import { PetalSystem } from '../systems/PetalSystem';
+import { DragDropController } from '../ui/DragDropController';
+import { InventoryUI } from '../ui/InventoryUI';
+import { PetalBarUI } from '../ui/PetalBarUI';
 import { clamp } from '../utils/math';
 import { GAME_CONFIG } from './config';
 import { GameLoop } from './GameLoop';
@@ -17,6 +24,14 @@ export class Game {
   private player: Player | null = null;
   private inputManager: InputManager | null = null;
   private movementSystem: MovementSystem | null = null;
+  private inventoryManager: InventoryManager | null = null;
+  private petalSystem: PetalSystem | null = null;
+  private enemySystem: EnemySystem | null = null;
+  private combatSystem: CombatSystem | null = null;
+  private hudLayer: HTMLDivElement | null = null;
+  private inventoryUI: InventoryUI | null = null;
+  private petalBarUI: PetalBarUI | null = null;
+  private dragDropController: DragDropController | null = null;
   private gameLoop: GameLoop | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -68,10 +83,52 @@ export class Game {
       y: centerY,
     });
     this.movementSystem = new MovementSystem();
+    this.inventoryManager = new InventoryManager();
+    this.petalSystem = new PetalSystem(this.inventoryManager);
+    this.enemySystem = new EnemySystem(this.inventoryManager);
+    this.combatSystem = new CombatSystem();
 
+    // Scene depth order: background -> loot -> enemies -> arrow -> petals -> player
     this.app.stage.addChild(this.background.view);
+    this.app.stage.addChild(this.enemySystem.lootLayer);
+    this.app.stage.addChild(this.enemySystem.enemyLayer);
     this.app.stage.addChild(this.directionArrow.view);
+    this.app.stage.addChild(this.petalSystem.view);
     this.app.stage.addChild(this.player.view);
+
+    // Mount HUD & Inventory UI layer
+    this.hudLayer = document.createElement('div');
+    this.hudLayer.className = 'hud-layer';
+    this.container.appendChild(this.hudLayer);
+
+    this.inventoryUI = new InventoryUI(this.hudLayer, this.inventoryManager, {
+      onCardPointerDown: ({ instanceId, petalId, rarity, event }) => {
+        this.dragDropController?.startFromInventory(
+          instanceId,
+          petalId,
+          rarity,
+          event,
+        );
+      },
+    });
+
+    this.petalBarUI = new PetalBarUI(this.hudLayer, this.inventoryManager, {
+      onSlotPointerDown: ({ slotIndex, petalId, rarity, event }) => {
+        this.dragDropController?.startFromPetalSlot(
+          slotIndex,
+          petalId,
+          rarity,
+          event,
+        );
+      },
+    });
+
+    this.dragDropController = new DragDropController(
+      this.hudLayer,
+      this.inventoryManager,
+      this.inventoryUI,
+      this.petalBarUI,
+    );
 
     this.gameLoop = new GameLoop(this.app.ticker, this.update);
     this.gameLoop.start();
@@ -86,7 +143,14 @@ export class Game {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.gameLoop?.destroy();
+    this.dragDropController?.destroy();
+    this.petalBarUI?.destroy();
+    this.inventoryUI?.destroy();
+    this.hudLayer?.remove();
+    this.hudLayer = null;
     this.inputManager?.destroy();
+    this.enemySystem?.destroy();
+    this.petalSystem?.destroy();
     this.player?.destroy();
     this.directionArrow?.destroy();
     this.background?.destroy();
@@ -162,7 +226,11 @@ export class Game {
       !this.directionArrow ||
       !this.inputManager ||
       !this.movementSystem ||
-      !this.background
+      !this.background ||
+      !this.petalSystem ||
+      !this.enemySystem ||
+      !this.combatSystem ||
+      !this.petalBarUI
     ) {
       return;
     }
@@ -191,6 +259,24 @@ export class Game {
       cursorWorldOffset,
       this.player.getSpeed(),
     );
+
+    // Update orbiting petals, resolve petal-enemy combat, update enemies/loot, and sync HUD cooldowns
+    this.petalSystem.update(
+      this.player,
+      deltaTime,
+      centerX,
+      centerY,
+      this.pixelsPerWorldUnit,
+    );
+    this.combatSystem.update(this.petalSystem, this.enemySystem);
+    this.enemySystem.update(
+      this.player,
+      deltaTime,
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+    );
+    this.petalBarUI.updateCooldowns(this.petalSystem.getSlotCooldownStates());
   };
 
   private readonly handleResize = (): void => {

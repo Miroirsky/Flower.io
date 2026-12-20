@@ -58,4 +58,50 @@ export const GAME_CONFIG = {
     /** Clamp delta time (seconds) to avoid jumps after tab switches. */
     maxDeltaTime: 0.05,
   },
+  /** Equipped petal orbit & loadout parameters (world units / degrees). */
+  petals: {
+    /** Number of slots in the HUD petal bar. */
+    slotCount: 5,
+    /** Orbit radius from player center in world units. */
+    orbitRadius: 1.15,
+    /** Orbit rotation speed in degrees per second. */
+    rotationSpeedDegPerSec: 30,
+    /** Orbit rotation speed in radians per second. */
+    rotationSpeedRadPerSec: (30 * Math.PI) / 180,
+    /** Starting equipped loadout (5 slots; null = empty slot). */
+    startingEquipped: [
+      'sunflower',
+      'sunflower',
+      'sunflower',
+      'rose',
+      null,
+    ] as readonly ('sunflower' | 'rose' | null)[],
+    /** Starting unequipped petals in the inventory. */
+    startingInventory: [
+      { petalId: 'sunflower' as const, count: 3 },
+      { petalId: 'rose' as const, count: 2 },
+    ],
+  },
+  /** Enemy spawning and despawning parameters. */
+  enemies: {
+    /** Interval (seconds) between spawn attempts. */
+    spawnAttemptInterval: 10,
+    /** Probability [0, 1] of spawning a Baby Ant on each attempt. */
+    spawnChance: 0.2,
+    /** Minimum margin (world units) outside the visible screen edge for spawns. */
+    spawnMarginMin: 1.8,
+    /** Maximum margin (world units) outside the visible screen edge for spawns. */
+    spawnMarginMax: 4.5,
+    /** Extra distance (world units) beyond the visible screen radius before despawning. */
+    despawnBufferBeyondScreen: 18,
+  },
+  /** Dropped loot item pickup & lifetime parameters. */
+  loot: {
+    /** Visual size (half-width) of dropped petal tile in world units. */
+    tileHalfSize: 0.28,
+    /** Distance from player center (added to player radius) to collect a drop. */
+    pickupRadius: 0.55,
+    /** Extra distance beyond visible screen radius before despawning drops. */
+    despawnBufferBeyondScreen: 22,
+  },
 } as const;

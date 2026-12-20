@@ -1,0 +1,60 @@
+import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Creates a crisp SVG icon for a petal card or HUD slot.
+ */
+export function createPetalIconSvg(petalId: PetalTypeId, sizePx = 38): SVGSVGElement {
+  const def = PETAL_DEFINITIONS[petalId];
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', String(sizePx));
+  svg.setAttribute('height', String(sizePx));
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('petal-icon-svg');
+
+  // Outer dark outline ring + inner colored ball
+  const outer = document.createElementNS(SVG_NS, 'circle');
+  outer.setAttribute('cx', '32');
+  outer.setAttribute('cy', '32');
+  outer.setAttribute('r', '22');
+  outer.setAttribute('fill', def.outlineCss);
+
+  const inner = document.createElementNS(SVG_NS, 'circle');
+  inner.setAttribute('cx', '32');
+  inner.setAttribute('cy', '32');
+  inner.setAttribute('r', '15.5');
+  inner.setAttribute('fill', def.fillCss);
+
+  svg.append(outer, inner);
+  return svg;
+}
+
+/** Creates the white backpack/sack icon for the inventory toggle button. */
+export function createBagIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', '36');
+  svg.setAttribute('height', '36');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute(
+    'd',
+    'M25 13c-1.5-2.5 1-5 3.5-4.5l3.5 1.8 3.5-1.8c2.5-.5 5 2 3.5 4.5l-2.6 4.6c8.2 3.5 13.6 13 13.6 22.8 0 7.6-5.2 12.6-18 12.6s-18-5-18-12.6c0-9.8 5.4-19.3 13.6-22.8L25 13z',
+  );
+  path.setAttribute('fill', '#ffffff');
+
+  const tie = document.createElementNS(SVG_NS, 'rect');
+  tie.setAttribute('x', '24');
+  tie.setAttribute('y', '17');
+  tie.setAttribute('width', '16');
+  tie.setAttribute('height', '4.2');
+  tie.setAttribute('rx', '2.1');
+  tie.setAttribute('fill', '#4b7bb2');
+
+  svg.append(path, tie);
+  return svg;
+}

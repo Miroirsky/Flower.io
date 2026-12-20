@@ -1,0 +1,276 @@
+import { Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { ENEMY_DEFINITIONS, type EnemyDefinition, type EnemyTypeId } from '../data/enemies';
+import { RARITY_META } from '../data/rarities';
+import { clamp, type Vec2 } from '../utils/math';
+
+const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
+const HIT_FLASH_DURATION = 0.1;
+
+const HP_BAR_WIDTH = 1.85;
+const HP_BAR_HEIGHT = 0.2;
+const HP_BAR_BORDER = 0.036;
+
+function randomRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+function normalizeAngleDelta(delta: number): number {
+  let d = delta;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+export class Enemy {
+  public readonly id: number;
+  public readonly definition: EnemyDefinition;
+  public readonly view: Container;
+  public readonly position: Vec2;
+  public readonly radius: number;
+
+  private readonly bodyContainer: Container;
+  private readonly bodyGraphics: Graphics;
+  private readonly hitOverlay: Graphics;
+  private readonly hudContainer: Container;
+  private readonly hpBarFill: Graphics;
+
+  private hp: number;
+  private alive = true;
+  private facingAngle: number;
+  private targetAngle: number;
+  private moveSpeed = 0;
+  private isWandering = false;
+  private stateTimer = 0;
+  private hitFlashTimer = 0;
+
+  constructor(id: number, typeId: EnemyTypeId, startX: number, startY: number) {
+    this.id = id;
+    this.definition = ENEMY_DEFINITIONS[typeId];
+    this.position = { x: startX, y: startY };
+    this.radius = this.definition.radius;
+    this.hp = this.definition.maxHp;
+
+    this.facingAngle = Math.random() * Math.PI * 2;
+    this.targetAngle = this.facingAngle;
+    this.enterNextWanderState();
+
+    this.view = new Container();
+    this.bodyContainer = new Container();
+    this.bodyGraphics = new Graphics();
+    this.hitOverlay = new Graphics();
+    this.hudContainer = new Container();
+    this.hpBarFill = new Graphics();
+
+    this.buildBodyVisuals();
+    this.buildHudVisuals();
+
+    this.bodyContainer.rotation = this.facingAngle;
+    this.view.addChild(this.bodyContainer, this.hudContainer);
+    this.view.visible = false;
+  }
+
+  public isAlive(): boolean {
+    return this.alive;
+  }
+
+  public getHp(): number {
+    return this.hp;
+  }
+
+  /** Applies damage to this enemy. Returns true if this hit killed the enemy. */
+  public takeDamage(amount: number): boolean {
+    if (!this.alive || amount <= 0) {
+      return false;
+    }
+
+    this.hp = Math.max(0, this.hp - amount);
+    this.hitFlashTimer = HIT_FLASH_DURATION;
+    this.redrawHealthFill();
+
+    if (this.hp <= 0) {
+      this.alive = false;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Passive slight random wandering.
+   * Does not flee, chase, or react to the player.
+   */
+  public update(deltaTime: number): void {
+    if (!this.alive) {
+      return;
+    }
+
+    this.stateTimer -= deltaTime;
+    if (this.stateTimer <= 0) {
+      this.enterNextWanderState();
+    }
+
+    if (this.isWandering) {
+      const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
+      this.facingAngle += angleDiff * Math.min(1, deltaTime * 5);
+      this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
+      this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
+    }
+
+    this.bodyContainer.rotation = this.facingAngle;
+
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - deltaTime);
+      this.hitOverlay.alpha = (this.hitFlashTimer / HIT_FLASH_DURATION) * 0.55;
+      this.hitOverlay.visible = this.hitFlashTimer > 0;
+    }
+  }
+
+  public syncVisuals(
+    cameraX: number,
+    cameraY: number,
+    centerX: number,
+    centerY: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    const screenX = centerX + (this.position.x - cameraX) * pixelsPerWorldUnit;
+    const screenY = centerY + (this.position.y - cameraY) * pixelsPerWorldUnit;
+
+    this.view.visible = this.alive;
+    this.view.position.set(screenX, screenY);
+    this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
+  }
+
+  public destroy(): void {
+    this.view.destroy({ children: true });
+  }
+
+  private enterNextWanderState(): void {
+    const def = this.definition;
+    this.isWandering = !this.isWandering;
+
+    if (this.isWandering) {
+      // Gently pick a nearby or random direction for slight organic wandering
+      this.targetAngle = this.facingAngle + randomRange(-Math.PI * 0.85, Math.PI * 0.85);
+      this.moveSpeed = randomRange(def.wanderSpeedMin, def.wanderSpeedMax);
+      this.stateTimer = randomRange(def.wanderDurationMin, def.wanderDurationMax);
+    } else {
+      this.moveSpeed = 0;
+      this.stateTimer = randomRange(def.idleDurationMin, def.idleDurationMax);
+    }
+  }
+
+  private buildBodyVisuals(): void {
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const def = this.definition;
+    const r = def.radius * s;
+    const innerR = Math.max((def.radius - def.outlineWidth) * s, 1);
+
+    // Two darker rounded mandible strokes protruding forward (+X in local space)
+    const mandibleWidth = def.radius * 0.32 * s;
+    const mandibleStart = r * 0.45;
+    const mandibleEnd = r * 1.24;
+    const spreadStart = r * 0.34;
+    const spreadEnd = r * 0.25;
+
+    this.bodyGraphics
+      .moveTo(mandibleStart, -spreadStart)
+      .lineTo(mandibleEnd, -spreadEnd)
+      .stroke({
+        color: def.mandibleColor,
+        width: mandibleWidth,
+        cap: 'round',
+      })
+      .moveTo(mandibleStart, spreadStart)
+      .lineTo(mandibleEnd, spreadEnd)
+      .stroke({
+        color: def.mandibleColor,
+        width: mandibleWidth,
+        cap: 'round',
+      });
+
+    // Circular body: thick dark outline + grey fill
+    this.bodyGraphics
+      .circle(0, 0, r)
+      .fill({ color: def.outlineColor })
+      .circle(0, 0, innerR)
+      .fill({ color: def.bodyColor });
+
+    // Brief white flash overlay when hit
+    this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
+    this.hitOverlay.visible = false;
+    this.hitOverlay.alpha = 0;
+
+    this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
+  }
+
+  private buildHudVisuals(): void {
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const def = this.definition;
+    const rarityMeta = RARITY_META[def.rarity];
+
+    const barWidth = HP_BAR_WIDTH * s;
+    const barHeight = HP_BAR_HEIGHT * s;
+    const barRadius = barHeight * 0.5;
+    const barTopY = (def.radius + 0.5) * s;
+    const barLeftX = -barWidth * 0.5;
+
+    // Name label above health bar (left-aligned to bar, matching reference)
+    const nameText = new Text({
+      text: def.name,
+      style: new TextStyle({
+        fontFamily: 'Ubuntu, "Segoe UI", system-ui, sans-serif',
+        fontWeight: '700',
+        fontSize: 30,
+        fill: '#ffffff',
+        stroke: { color: '#1e1e1e', width: 6.5, join: 'round' },
+      }),
+      resolution: 2,
+    });
+    nameText.anchor.set(0, 1);
+    nameText.position.set(barLeftX + 3, barTopY - 4);
+
+    // Health bar track & dark outline
+    const barBg = new Graphics();
+    barBg
+      .roundRect(barLeftX, barTopY, barWidth, barHeight, barRadius)
+      .fill({ color: 0x262626 });
+
+    // Health bar fill (redrawn on damage)
+    this.hpBarFill.position.set(barLeftX, barTopY);
+    this.redrawHealthFill();
+
+    // Rarity label below health bar (right-aligned, matching reference)
+    const rarityText = new Text({
+      text: rarityMeta.label,
+      style: new TextStyle({
+        fontFamily: 'Ubuntu, "Segoe UI", system-ui, sans-serif',
+        fontWeight: '700',
+        fontSize: 25,
+        fill: rarityMeta.textColor,
+        stroke: { color: '#1e1e1e', width: 5.5, join: 'round' },
+      }),
+      resolution: 2,
+    });
+    rarityText.anchor.set(1, 0);
+    rarityText.position.set(barLeftX + barWidth - 3, barTopY + barHeight + 3);
+
+    this.hudContainer.addChild(nameText, barBg, this.hpBarFill, rarityText);
+  }
+
+  private redrawHealthFill(): void {
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const border = HP_BAR_BORDER * s;
+    const maxFillWidth = HP_BAR_WIDTH * s - border * 2;
+    const fillHeight = HP_BAR_HEIGHT * s - border * 2;
+    const ratio = clamp(this.hp / this.definition.maxHp, 0, 1);
+
+    this.hpBarFill.clear();
+    if (ratio <= 0) {
+      return;
+    }
+
+    const fillWidth = Math.max(fillHeight * 0.6, maxFillWidth * ratio);
+    this.hpBarFill
+      .roundRect(border, border, fillWidth, fillHeight, fillHeight * 0.5)
+      .fill({ color: 0x8be04e });
+  }
+}
