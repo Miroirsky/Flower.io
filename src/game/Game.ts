@@ -8,6 +8,8 @@ import { InputManager } from '../systems/InputManager';
 import { InventoryManager } from '../systems/InventoryManager';
 import { MovementSystem } from '../systems/MovementSystem';
 import { PetalSystem } from '../systems/PetalSystem';
+import { SaveSystem } from '../systems/SaveSystem';
+import { applyUiTheme } from '../ui/applyUiTheme';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
@@ -24,6 +26,7 @@ export class Game {
   private player: Player | null = null;
   private inputManager: InputManager | null = null;
   private movementSystem: MovementSystem | null = null;
+  private saveSystem: SaveSystem | null = null;
   private inventoryManager: InventoryManager | null = null;
   private petalSystem: PetalSystem | null = null;
   private enemySystem: EnemySystem | null = null;
@@ -47,13 +50,15 @@ export class Game {
   }
 
   public async init(): Promise<void> {
+    applyUiTheme();
+
     await this.app.init({
       preference: 'webgl',
       antialias: true,
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
       resizeTo: this.container,
-      backgroundColor: 0x1ea761,
+      backgroundColor: GAME_CONFIG.background.baseColorNumber,
     });
 
     this.container.appendChild(this.app.canvas);
@@ -83,7 +88,8 @@ export class Game {
       y: centerY,
     });
     this.movementSystem = new MovementSystem();
-    this.inventoryManager = new InventoryManager();
+    this.saveSystem = new SaveSystem();
+    this.inventoryManager = new InventoryManager(this.saveSystem);
     this.petalSystem = new PetalSystem(this.inventoryManager);
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
@@ -247,7 +253,13 @@ export class Game {
       y: (pointer.y - centerY) / this.pixelsPerWorldUnit,
     };
 
-    this.movementSystem.update(this.player, cursorWorldOffset, deltaTime);
+    // Stop player movement and hide the direction arrow while any menu is open
+    if (this.isMenuOpen()) {
+      this.player.setVelocity(0, 0);
+      this.player.setLookOffset(0, 0);
+    } else {
+      this.movementSystem.update(this.player, cursorWorldOffset, deltaTime);
+    }
 
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
@@ -278,6 +290,10 @@ export class Game {
     );
     this.petalBarUI.updateCooldowns(this.petalSystem.getSlotCooldownStates());
   };
+
+  private isMenuOpen(): boolean {
+    return this.inventoryUI?.isInventoryOpen() ?? false;
+  }
 
   private readonly handleResize = (): void => {
     this.syncViewportIfNeeded();

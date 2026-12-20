@@ -1,10 +1,13 @@
+import { ENEMIES } from '../../values/enemies';
+import { hexToNumber } from '../utils/color';
 import type { PetalTypeId } from './petals';
 import type { Rarity } from './rarities';
 
-export type EnemyTypeId = 'baby_ant';
+export type EnemyTypeId = keyof typeof ENEMIES;
 
 export interface LootDropRule {
   readonly petalId: PetalTypeId;
+  readonly rarity: Rarity;
   /** Independent drop probability in [0, 1]. */
   readonly chance: number;
 }
@@ -33,26 +36,34 @@ export interface EnemyDefinition {
   readonly lootTable: readonly LootDropRule[];
 }
 
-export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = {
-  baby_ant: {
-    id: 'baby_ant',
-    name: 'Baby Ant',
-    rarity: 'common',
-    maxHp: 5,
-    radius: 0.42,
-    bodyColor: 0x575757,
-    outlineColor: 0x3b3b3b,
-    outlineWidth: 0.14,
-    mandibleColor: 0x242424,
-    wanderSpeedMin: 0.45,
-    wanderSpeedMax: 0.85,
-    wanderDurationMin: 1.4,
-    wanderDurationMax: 3.0,
-    idleDurationMin: 1.0,
-    idleDurationMax: 2.6,
-    lootTable: [
-      { petalId: 'rose', chance: 0.2 },
-      { petalId: 'sunflower', chance: 0.85 },
-    ],
+export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = (
+  Object.keys(ENEMIES) as EnemyTypeId[]
+).reduce(
+  (acc, key) => {
+    const raw = ENEMIES[key];
+    acc[key] = {
+      id: key,
+      name: raw.name,
+      rarity: raw.rarity as Rarity,
+      maxHp: raw.maxHp,
+      radius: raw.radius,
+      bodyColor: hexToNumber(raw.bodyColor),
+      outlineColor: hexToNumber(raw.outlineColor),
+      outlineWidth: raw.outlineWidth,
+      mandibleColor: hexToNumber(raw.mandibleColor),
+      wanderSpeedMin: raw.wanderSpeedMin,
+      wanderSpeedMax: raw.wanderSpeedMax,
+      wanderDurationMin: raw.wanderDurationMin,
+      wanderDurationMax: raw.wanderDurationMax,
+      idleDurationMin: raw.idleDurationMin,
+      idleDurationMax: raw.idleDurationMax,
+      lootTable: raw.lootTable.map((rule) => ({
+        petalId: rule.petalId as PetalTypeId,
+        rarity: rule.rarity as Rarity,
+        chance: rule.chance,
+      })),
+    };
+    return acc;
   },
-};
+  {} as Record<EnemyTypeId, EnemyDefinition>,
+);

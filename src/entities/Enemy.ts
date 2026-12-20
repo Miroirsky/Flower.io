@@ -1,14 +1,10 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { ENEMY_DEFINITIONS, type EnemyDefinition, type EnemyTypeId } from '../data/enemies';
 import { RARITY_META } from '../data/rarities';
+import { GAME_CONFIG } from '../game/config';
 import { clamp, type Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
-const HIT_FLASH_DURATION = 0.1;
-
-const HP_BAR_WIDTH = 1.85;
-const HP_BAR_HEIGHT = 0.2;
-const HP_BAR_BORDER = 0.036;
 
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min);
@@ -84,7 +80,7 @@ export class Enemy {
     }
 
     this.hp = Math.max(0, this.hp - amount);
-    this.hitFlashTimer = HIT_FLASH_DURATION;
+    this.hitFlashTimer = GAME_CONFIG.enemies.hitFlashDuration;
     this.redrawHealthFill();
 
     if (this.hp <= 0) {
@@ -110,7 +106,8 @@ export class Enemy {
 
     if (this.isWandering) {
       const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
-      this.facingAngle += angleDiff * Math.min(1, deltaTime * 5);
+      this.facingAngle +=
+        angleDiff * Math.min(1, deltaTime * GAME_CONFIG.enemies.turnSmoothing);
       this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
       this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
     }
@@ -118,8 +115,10 @@ export class Enemy {
     this.bodyContainer.rotation = this.facingAngle;
 
     if (this.hitFlashTimer > 0) {
+      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - deltaTime);
-      this.hitOverlay.alpha = (this.hitFlashTimer / HIT_FLASH_DURATION) * 0.55;
+      this.hitOverlay.alpha =
+        flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
       this.hitOverlay.visible = this.hitFlashTimer > 0;
     }
   }
@@ -207,8 +206,8 @@ export class Enemy {
     const def = this.definition;
     const rarityMeta = RARITY_META[def.rarity];
 
-    const barWidth = HP_BAR_WIDTH * s;
-    const barHeight = HP_BAR_HEIGHT * s;
+    const barWidth = GAME_CONFIG.enemies.hpBarWidth * s;
+    const barHeight = GAME_CONFIG.enemies.hpBarHeight * s;
     const barRadius = barHeight * 0.5;
     const barTopY = (def.radius + 0.5) * s;
     const barLeftX = -barWidth * 0.5;
@@ -232,7 +231,7 @@ export class Enemy {
     const barBg = new Graphics();
     barBg
       .roundRect(barLeftX, barTopY, barWidth, barHeight, barRadius)
-      .fill({ color: 0x262626 });
+      .fill({ color: GAME_CONFIG.enemies.hpBarBgColor });
 
     // Health bar fill (redrawn on damage)
     this.hpBarFill.position.set(barLeftX, barTopY);
@@ -258,9 +257,10 @@ export class Enemy {
 
   private redrawHealthFill(): void {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
-    const border = HP_BAR_BORDER * s;
-    const maxFillWidth = HP_BAR_WIDTH * s - border * 2;
-    const fillHeight = HP_BAR_HEIGHT * s - border * 2;
+    const cfg = GAME_CONFIG.enemies;
+    const border = cfg.hpBarBorder * s;
+    const maxFillWidth = cfg.hpBarWidth * s - border * 2;
+    const fillHeight = cfg.hpBarHeight * s - border * 2;
     const ratio = clamp(this.hp / this.definition.maxHp, 0, 1);
 
     this.hpBarFill.clear();
@@ -271,6 +271,6 @@ export class Enemy {
     const fillWidth = Math.max(fillHeight * 0.6, maxFillWidth * ratio);
     this.hpBarFill
       .roundRect(border, border, fillWidth, fillHeight, fillHeight * 0.5)
-      .fill({ color: 0x8be04e });
+      .fill({ color: cfg.hpBarFillColor });
   }
 }

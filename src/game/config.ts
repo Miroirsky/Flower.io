@@ -1,107 +1,167 @@
+import {
+  ENEMY_DEFAULT_SPAWN_TYPE,
+  ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
+  ENEMY_HIT_FLASH_DURATION,
+  ENEMY_HP_BAR_BG_COLOR,
+  ENEMY_HP_BAR_BORDER,
+  ENEMY_HP_BAR_FILL_COLOR,
+  ENEMY_HP_BAR_HEIGHT,
+  ENEMY_HP_BAR_WIDTH,
+  ENEMY_SPAWN_ATTEMPT_INTERVAL,
+  ENEMY_SPAWN_CHANCE,
+  ENEMY_SPAWN_MARGIN_MAX,
+  ENEMY_SPAWN_MARGIN_MIN,
+  ENEMY_TURN_SMOOTHING,
+} from '../../values/enemies';
+import {
+  LOOT_BOB_AMPLITUDE,
+  LOOT_BOB_SPEED,
+  LOOT_DESPAWN_BUFFER_BEYOND_SCREEN,
+  LOOT_PICKUP_RADIUS,
+  LOOT_POP_DURATION,
+  LOOT_SCATTER_DAMPING,
+  LOOT_SCATTER_SPEED_MAX,
+  LOOT_SCATTER_SPEED_MIN,
+  LOOT_TILE_HALF_SIZE,
+} from '../../values/loot';
+import {
+  PETAL_BAR_SLOT_COUNT,
+  PETAL_ORBIT_RADIUS,
+  PETAL_RESPAWN_POP_DURATION,
+  PETAL_ROTATION_SPEED_DEG_PER_SEC,
+  STARTING_EQUIPPED_PETALS,
+  STARTING_INVENTORY_PETALS,
+} from '../../values/petals';
+import {
+  MOVEMENT_MAX_DELTA_TIME,
+  MOVEMENT_MAX_SPEED,
+  MOVEMENT_MAX_SPEED_DISTANCE,
+  MOVEMENT_STOP_RADIUS,
+  PLAYER_BODY_COLOR,
+  PLAYER_DIAMETER,
+  PLAYER_EYE_COLOR,
+  PLAYER_EYE_FULL_SHIFT_DISTANCE,
+  PLAYER_EYE_MAX_SHIFT,
+  PLAYER_EYE_RADIUS_X,
+  PLAYER_EYE_RADIUS_Y,
+  PLAYER_EYE_REST_OFFSET_Y,
+  PLAYER_EYE_SPACING,
+  PLAYER_OUTLINE_COLOR,
+  PLAYER_OUTLINE_WIDTH,
+} from '../../values/player';
+import {
+  SAVE_ENABLED,
+  SAVE_STORAGE_KEY,
+  SAVE_VERSION,
+} from '../../values/save';
+import {
+  ARROW_BODY_WIDTH,
+  ARROW_COLOR,
+  ARROW_HEAD_WING_ANGLE_DEG,
+  ARROW_HEAD_WING_LENGTH,
+  ARROW_MAX_ALPHA,
+  ARROW_START_OFFSET,
+  ARROW_WING_MIN_SCALE,
+  ARROW_WING_SCALE_RANGE,
+  BACKGROUND_BASE_COLOR,
+  BACKGROUND_DARK_TONE,
+  BACKGROUND_LIGHT_TONE,
+  BASE_PIXELS_PER_WORLD_UNIT,
+  VIEWPORT_MAX_SCALE,
+  VIEWPORT_MIN_SCALE,
+  VIEWPORT_REFERENCE_HEIGHT,
+  VIEWPORT_REFERENCE_WIDTH,
+} from '../../values/viewport';
+import type { EnemyTypeId } from '../data/enemies';
+import type { PetalTypeId } from '../data/petals';
+import { hexToNormalizedRgb, hexToNumber } from '../utils/color';
+
 export const GAME_CONFIG = {
   viewport: {
-    /** Reference viewport dimensions where viewport scale equals 1.0. */
-    referenceWidth: 1280,
-    referenceHeight: 720,
-    /** Screen pixels per 1 world unit (1 player diameter) at the reference viewport. */
-    basePixelsPerWorldUnit: 52,
-    minScale: 0.35,
-    maxScale: 3.0,
+    referenceWidth: VIEWPORT_REFERENCE_WIDTH,
+    referenceHeight: VIEWPORT_REFERENCE_HEIGHT,
+    basePixelsPerWorldUnit: BASE_PIXELS_PER_WORLD_UNIT,
+    minScale: VIEWPORT_MIN_SCALE,
+    maxScale: VIEWPORT_MAX_SCALE,
   },
   background: {
-    /** Base uniform meadow green in normalized RGB (approx #1ea761). */
-    baseColor: [0.118, 0.655, 0.38] as const,
-    /** Slightly darker green tone for organic shapes. */
-    darkTone: [0.082, 0.545, 0.305] as const,
-    /** Slightly lighter green tone for organic shapes. */
-    lightTone: [0.195, 0.745, 0.455] as const,
+    baseHex: BACKGROUND_BASE_COLOR,
+    baseColorNumber: hexToNumber(BACKGROUND_BASE_COLOR),
+    baseColor: hexToNormalizedRgb(BACKGROUND_BASE_COLOR),
+    darkTone: hexToNormalizedRgb(BACKGROUND_DARK_TONE),
+    lightTone: hexToNormalizedRgb(BACKGROUND_LIGHT_TONE),
   },
-  /** All player geometry is expressed in world units (player diameter = 1.0). */
   player: {
-    diameter: 1.0,
-    radius: 0.5,
-    bodyColor: 0xffe763,
-    outlineColor: 0xa68923,
-    outlineWidth: 0.086,
-    eyeColor: 0x1e1e1e,
-    eyeRadiusX: 0.081,
-    eyeRadiusY: 0.119,
-    eyeSpacing: 0.308,
-    eyeRestOffsetY: -0.019,
-    /** Maximum eye shift toward the cursor in world units. */
-    eyeMaxShift: 0.125,
-    /** Cursor distance (in world units) where eye shift reaches its maximum. */
-    eyeFullShiftDistance: 1.75,
+    diameter: PLAYER_DIAMETER,
+    radius: PLAYER_DIAMETER * 0.5,
+    bodyColor: hexToNumber(PLAYER_BODY_COLOR),
+    outlineColor: hexToNumber(PLAYER_OUTLINE_COLOR),
+    outlineWidth: PLAYER_OUTLINE_WIDTH,
+    eyeColor: hexToNumber(PLAYER_EYE_COLOR),
+    eyeRadiusX: PLAYER_EYE_RADIUS_X,
+    eyeRadiusY: PLAYER_EYE_RADIUS_Y,
+    eyeSpacing: PLAYER_EYE_SPACING,
+    eyeRestOffsetY: PLAYER_EYE_REST_OFFSET_Y,
+    eyeMaxShift: PLAYER_EYE_MAX_SHIFT,
+    eyeFullShiftDistance: PLAYER_EYE_FULL_SHIFT_DISTANCE,
   },
-  /** Direction arrow expressed in world units (1 world unit = 1 player diameter). */
   arrow: {
-    color: 0x000000,
-    /** Opacity at maximum speed (5 world units/s); 0 when stationary. */
-    maxAlpha: 0.5,
-    /** Exact stroke thickness of the arrow body and head in world units. */
-    bodyWidth: 0.5,
-    /** Distance from player center where the arrow tail starts (world units). */
-    startOffset: 0.7,
-    /** Length of each arrowhead wing in world units. */
-    headWingLength: 0.85,
-    /** Angle (radians) of each arrowhead wing relative to the shaft. */
-    headWingAngle: (48 * Math.PI) / 180,
+    color: hexToNumber(ARROW_COLOR),
+    maxAlpha: ARROW_MAX_ALPHA,
+    bodyWidth: ARROW_BODY_WIDTH,
+    startOffset: ARROW_START_OFFSET,
+    headWingLength: ARROW_HEAD_WING_LENGTH,
+    headWingAngle: (ARROW_HEAD_WING_ANGLE_DEG * Math.PI) / 180,
+    wingMinScale: ARROW_WING_MIN_SCALE,
+    wingScaleRange: ARROW_WING_SCALE_RANGE,
   },
-  /** All movement parameters are expressed in world units and world units/second. */
   movement: {
-    /** Cursor distance (world units) within which speed is 0 (touching the player). */
-    stopRadius: 0.5,
-    /** Cursor distance (world units) at which movement reaches maxSpeed. */
-    maxSpeedDistance: 10.0,
-    /** Maximum movement speed in world units per second. */
-    maxSpeed: 5.0,
-    /** Clamp delta time (seconds) to avoid jumps after tab switches. */
-    maxDeltaTime: 0.05,
+    stopRadius: MOVEMENT_STOP_RADIUS,
+    maxSpeedDistance: MOVEMENT_MAX_SPEED_DISTANCE,
+    maxSpeed: MOVEMENT_MAX_SPEED,
+    maxDeltaTime: MOVEMENT_MAX_DELTA_TIME,
   },
-  /** Equipped petal orbit & loadout parameters (world units / degrees). */
   petals: {
-    /** Number of slots in the HUD petal bar. */
-    slotCount: 5,
-    /** Orbit radius from player center in world units. */
-    orbitRadius: 1.15,
-    /** Orbit rotation speed in degrees per second. */
-    rotationSpeedDegPerSec: 30,
-    /** Orbit rotation speed in radians per second. */
-    rotationSpeedRadPerSec: (30 * Math.PI) / 180,
-    /** Starting equipped loadout (5 slots; null = empty slot). */
-    startingEquipped: [
-      'sunflower',
-      'sunflower',
-      'sunflower',
-      'rose',
-      null,
-    ] as readonly ('sunflower' | 'rose' | null)[],
-    /** Starting unequipped petals in the inventory. */
-    startingInventory: [
-      { petalId: 'sunflower' as const, count: 3 },
-      { petalId: 'rose' as const, count: 2 },
-    ],
+    slotCount: Math.max(1, Math.floor(PETAL_BAR_SLOT_COUNT)),
+    orbitRadius: PETAL_ORBIT_RADIUS,
+    rotationSpeedDegPerSec: PETAL_ROTATION_SPEED_DEG_PER_SEC,
+    rotationSpeedRadPerSec: (PETAL_ROTATION_SPEED_DEG_PER_SEC * Math.PI) / 180,
+    respawnPopDuration: PETAL_RESPAWN_POP_DURATION,
+    startingEquipped: STARTING_EQUIPPED_PETALS as readonly (PetalTypeId | null)[],
+    startingInventory: STARTING_INVENTORY_PETALS as readonly {
+      readonly petalId: PetalTypeId;
+      readonly count: number;
+    }[],
   },
-  /** Enemy spawning and despawning parameters. */
   enemies: {
-    /** Interval (seconds) between spawn attempts. */
-    spawnAttemptInterval: 10,
-    /** Probability [0, 1] of spawning a Baby Ant on each attempt. */
-    spawnChance: 0.2,
-    /** Minimum margin (world units) outside the visible screen edge for spawns. */
-    spawnMarginMin: 1.8,
-    /** Maximum margin (world units) outside the visible screen edge for spawns. */
-    spawnMarginMax: 4.5,
-    /** Extra distance (world units) beyond the visible screen radius before despawning. */
-    despawnBufferBeyondScreen: 18,
+    spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL,
+    spawnChance: ENEMY_SPAWN_CHANCE,
+    defaultSpawnType: ENEMY_DEFAULT_SPAWN_TYPE as EnemyTypeId,
+    spawnMarginMin: ENEMY_SPAWN_MARGIN_MIN,
+    spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX,
+    despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
+    hitFlashDuration: ENEMY_HIT_FLASH_DURATION,
+    turnSmoothing: ENEMY_TURN_SMOOTHING,
+    hpBarWidth: ENEMY_HP_BAR_WIDTH,
+    hpBarHeight: ENEMY_HP_BAR_HEIGHT,
+    hpBarBorder: ENEMY_HP_BAR_BORDER,
+    hpBarFillColor: hexToNumber(ENEMY_HP_BAR_FILL_COLOR),
+    hpBarBgColor: hexToNumber(ENEMY_HP_BAR_BG_COLOR),
   },
-  /** Dropped loot item pickup & lifetime parameters. */
   loot: {
-    /** Visual size (half-width) of dropped petal tile in world units. */
-    tileHalfSize: 0.28,
-    /** Distance from player center (added to player radius) to collect a drop. */
-    pickupRadius: 0.55,
-    /** Extra distance beyond visible screen radius before despawning drops. */
-    despawnBufferBeyondScreen: 22,
+    tileHalfSize: LOOT_TILE_HALF_SIZE,
+    pickupRadius: LOOT_PICKUP_RADIUS,
+    despawnBufferBeyondScreen: LOOT_DESPAWN_BUFFER_BEYOND_SCREEN,
+    scatterSpeedMin: LOOT_SCATTER_SPEED_MIN,
+    scatterSpeedMax: LOOT_SCATTER_SPEED_MAX,
+    scatterDamping: LOOT_SCATTER_DAMPING,
+    bobAmplitude: LOOT_BOB_AMPLITUDE,
+    bobSpeed: LOOT_BOB_SPEED,
+    popDuration: LOOT_POP_DURATION,
+  },
+  save: {
+    enabled: SAVE_ENABLED,
+    storageKey: SAVE_STORAGE_KEY,
+    version: SAVE_VERSION,
   },
 } as const;

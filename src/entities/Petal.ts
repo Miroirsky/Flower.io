@@ -1,10 +1,14 @@
 import { Container, Graphics } from 'pixi.js';
-import { PETAL_DEFINITIONS, type PetalDefinition } from '../data/petals';
+import {
+  computePetalDamage,
+  PETAL_DEFINITIONS,
+  type PetalDefinition,
+} from '../data/petals';
+import { GAME_CONFIG } from '../game/config';
 import type { InventoryItem } from '../systems/InventoryManager';
 import type { Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
-const RESPAWN_POP_DURATION = 0.12;
 
 export class Petal {
   public readonly view: Container;
@@ -14,7 +18,7 @@ export class Petal {
 
   private alive = true;
   private cooldownRemaining = 0;
-  private respawnAnimElapsed = RESPAWN_POP_DURATION;
+  private respawnAnimElapsed: number = GAME_CONFIG.petals.respawnPopDuration;
 
   constructor(item: InventoryItem) {
     this.item = item;
@@ -52,6 +56,11 @@ export class Petal {
     return this.definition.cooldown;
   }
 
+  /** Final damage = base petal damage * instance rarity multiplier. */
+  public getDamage(): number {
+    return computePetalDamage(this.definition.id, this.item.rarity);
+  }
+
   /** Destroys the petal on impact and starts its respawn cooldown. */
   public triggerDestroy(): void {
     if (!this.alive) {
@@ -63,6 +72,7 @@ export class Petal {
   }
 
   public update(deltaTime: number): void {
+    const popDuration = GAME_CONFIG.petals.respawnPopDuration;
     if (!this.alive) {
       this.cooldownRemaining -= deltaTime;
       if (this.cooldownRemaining <= 0) {
@@ -71,10 +81,10 @@ export class Petal {
         this.respawnAnimElapsed = 0;
         this.view.visible = true;
       }
-    } else if (this.respawnAnimElapsed < RESPAWN_POP_DURATION) {
+    } else if (this.respawnAnimElapsed < popDuration) {
       this.respawnAnimElapsed = Math.min(
         this.respawnAnimElapsed + deltaTime,
-        RESPAWN_POP_DURATION,
+        popDuration,
       );
     }
   }
@@ -94,7 +104,9 @@ export class Petal {
     const screenX = centerX + (this.worldPosition.x - cameraX) * pixelsPerWorldUnit;
     const screenY = centerY + (this.worldPosition.y - cameraY) * pixelsPerWorldUnit;
 
-    const popProgress = this.respawnAnimElapsed / RESPAWN_POP_DURATION;
+    const popDuration = GAME_CONFIG.petals.respawnPopDuration;
+    const popProgress =
+      popDuration > 0 ? this.respawnAnimElapsed / popDuration : 1;
     const popScale = 0.35 + 0.65 * popProgress;
     const scale = (pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * popScale;
 

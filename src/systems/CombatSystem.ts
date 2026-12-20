@@ -37,7 +37,7 @@ export class CombatSystem {
 
         const hitDist = petalRadius + enemy.radius;
         if (distance(px, py, enemy.position.x, enemy.position.y) <= hitDist) {
-          const killed = enemy.takeDamage(petal.definition.damage);
+          const killed = enemy.takeDamage(petal.getDamage());
           petal.triggerDestroy();
 
           if (killed) {

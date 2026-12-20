@@ -1,6 +1,6 @@
 import { Container, Graphics } from 'pixi.js';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
-import { RARITY_META } from '../data/rarities';
+import { RARITY_META, type Rarity } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import type { Vec2 } from '../utils/math';
 
@@ -8,17 +8,27 @@ const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
 
 export class LootDrop {
   public readonly petalId: PetalTypeId;
+  public readonly rarity: Rarity;
   public readonly view: Container;
   public readonly position: Vec2;
 
   private velocity: Vec2;
   private age = 0;
 
-  constructor(petalId: PetalTypeId, x: number, y: number, scatterAngle: number) {
+  constructor(
+    petalId: PetalTypeId,
+    rarity: Rarity,
+    x: number,
+    y: number,
+    scatterAngle: number,
+  ) {
     this.petalId = petalId;
+    this.rarity = rarity;
     this.position = { x, y };
 
-    const scatterSpeed = 1.4 + Math.random() * 0.8;
+    const { scatterSpeedMin, scatterSpeedMax } = GAME_CONFIG.loot;
+    const scatterSpeed =
+      scatterSpeedMin + Math.random() * (scatterSpeedMax - scatterSpeedMin);
     this.velocity = {
       x: Math.cos(scatterAngle) * scatterSpeed,
       y: Math.sin(scatterAngle) * scatterSpeed,
@@ -33,7 +43,7 @@ export class LootDrop {
     this.age += deltaTime;
 
     // Quickly damp scatter impulse so the dropped tile settles neatly on the grass
-    const damping = Math.exp(-6.5 * deltaTime);
+    const damping = Math.exp(-GAME_CONFIG.loot.scatterDamping * deltaTime);
     this.position.x += this.velocity.x * deltaTime;
     this.position.y += this.velocity.y * deltaTime;
     this.velocity.x *= damping;
@@ -47,12 +57,13 @@ export class LootDrop {
     centerY: number,
     pixelsPerWorldUnit: number,
   ): void {
-    const bobOffsetWorld = Math.sin(this.age * 4.2) * 0.04;
+    const { bobAmplitude, bobSpeed, popDuration } = GAME_CONFIG.loot;
+    const bobOffsetWorld = Math.sin(this.age * bobSpeed) * bobAmplitude;
     const screenX = centerX + (this.position.x - cameraX) * pixelsPerWorldUnit;
     const screenY =
       centerY + (this.position.y - cameraY + bobOffsetWorld) * pixelsPerWorldUnit;
 
-    const popScale = Math.min(1, this.age / 0.14);
+    const popScale = popDuration > 0 ? Math.min(1, this.age / popDuration) : 1;
     this.view.visible = true;
     this.view.position.set(screenX, screenY);
     this.view.scale.set((pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * popScale);
@@ -65,7 +76,7 @@ export class LootDrop {
   private buildVisuals(): void {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const petalDef = PETAL_DEFINITIONS[this.petalId];
-    const rarityMeta = RARITY_META[petalDef.rarity];
+    const rarityMeta = RARITY_META[this.rarity];
 
     const half = GAME_CONFIG.loot.tileHalfSize * s;
     const size = half * 2;

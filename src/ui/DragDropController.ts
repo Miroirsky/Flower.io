@@ -1,3 +1,4 @@
+import { UI_DRAG_THRESHOLD_PX } from '../../values/ui';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
 import { RARITY_META, type Rarity } from '../data/rarities';
 import type { InventoryManager } from '../systems/InventoryManager';
@@ -20,7 +21,7 @@ interface ActiveDrag {
   ghostEl: HTMLDivElement | null;
 }
 
-const DRAG_THRESHOLD_PX = 4;
+const DRAG_THRESHOLD_PX = UI_DRAG_THRESHOLD_PX;
 
 export class DragDropController {
   private readonly mount: HTMLElement;

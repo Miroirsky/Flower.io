@@ -1,0 +1,38 @@
+import {
+  UI_CARD_SIZE_PX,
+  UI_CLOSE_BTN_BG,
+  UI_CLOSE_BTN_BORDER,
+  UI_COOLDOWN_OVERLAY_COLOR,
+  UI_PANEL_BG,
+  UI_PANEL_BORDER,
+  UI_PANEL_WIDTH_PX,
+  UI_PETAL_BAR_GAP_PX,
+  UI_PETAL_SLOT_SIZE_PX,
+  UI_SCROLLBAR_COLOR,
+  UI_TOGGLE_BTN_BG,
+  UI_TOGGLE_BTN_BORDER,
+  UI_TOGGLE_BTN_SIZE_PX,
+} from '../../values/ui';
+import { BACKGROUND_BASE_COLOR } from '../../values/viewport';
+
+/**
+ * Applies all visual variables from values/ui.ts and values/viewport.ts
+ * to CSS custom properties so the entire UI adapts automatically.
+ */
+export function applyUiTheme(): void {
+  const root = document.documentElement.style;
+  root.setProperty('--bg-color', BACKGROUND_BASE_COLOR);
+  root.setProperty('--ui-toggle-btn-bg', UI_TOGGLE_BTN_BG);
+  root.setProperty('--ui-toggle-btn-border', UI_TOGGLE_BTN_BORDER);
+  root.setProperty('--ui-toggle-btn-size', `${UI_TOGGLE_BTN_SIZE_PX}px`);
+  root.setProperty('--ui-panel-bg', UI_PANEL_BG);
+  root.setProperty('--ui-panel-border', UI_PANEL_BORDER);
+  root.setProperty('--ui-panel-width', `${UI_PANEL_WIDTH_PX}px`);
+  root.setProperty('--ui-close-btn-bg', UI_CLOSE_BTN_BG);
+  root.setProperty('--ui-close-btn-border', UI_CLOSE_BTN_BORDER);
+  root.setProperty('--ui-scrollbar-color', UI_SCROLLBAR_COLOR);
+  root.setProperty('--ui-card-size', `${UI_CARD_SIZE_PX}px`);
+  root.setProperty('--ui-petal-slot-size', `${UI_PETAL_SLOT_SIZE_PX}px`);
+  root.setProperty('--ui-petal-bar-gap', `${UI_PETAL_BAR_GAP_PX}px`);
+  root.setProperty('--ui-cooldown-overlay-color', UI_COOLDOWN_OVERLAY_COLOR);
+}

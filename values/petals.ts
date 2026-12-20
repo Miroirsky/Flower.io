@@ -1,0 +1,51 @@
+// Petal orbit settings, HUD slot count, starting loadout, and individual petal base stats.
+// Rarity is an independent property of each petal instance (Common by default).
+
+/** Number of slots in the bottom HUD petal bar. */
+export const PETAL_BAR_SLOT_COUNT = 5;
+
+/** Distance from player center to orbiting petals (world units). */
+export const PETAL_ORBIT_RADIUS = 1.15;
+
+/** Orbit rotation speed in degrees per second. */
+export const PETAL_ROTATION_SPEED_DEG_PER_SEC = 30;
+
+/** Duration (seconds) of the pop-in scale animation when a petal respawns. */
+export const PETAL_RESPAWN_POP_DURATION = 0.12;
+
+/** Starting equipped petals used only when no saved inventory exists (null = empty slot). */
+export const STARTING_EQUIPPED_PETALS = [
+  'sunflower',
+  'sunflower',
+  'sunflower',
+  'rose',
+  null,
+] as const;
+
+/** Starting unequipped petals in the inventory used only when no saved inventory exists. */
+export const STARTING_INVENTORY_PETALS = [
+  { petalId: 'sunflower', count: 3 },
+  { petalId: 'rose', count: 2 },
+] as const;
+
+/** Base petal definitions. Final damage = base damage * rarity damageMultiplier. */
+export const PETALS = {
+  sunflower: {
+    name: 'Sunflower',
+    damage: 1,
+    cooldown: 1,
+    radius: 0.25,
+    fillColor: '#ffdf3b',
+    outlineColor: '#cbb12d',
+    outlineWidth: 0.055,
+  },
+  rose: {
+    name: 'Rose',
+    damage: 0.5,
+    cooldown: 0.33,
+    radius: 0.17,
+    fillColor: '#e64545',
+    outlineColor: '#b92b2b',
+    outlineWidth: 0.055,
+  },
+} as const;

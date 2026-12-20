@@ -65,8 +65,8 @@ export class DirectionArrow {
 
     // Smoothly scale the arrowhead wings when the cursor is very close to the player edge
     const wingScale = clamp(
-      (distanceWorldUnits - GAME_CONFIG.movement.stopRadius) / 0.8,
-      0.25,
+      (distanceWorldUnits - GAME_CONFIG.movement.stopRadius) / cfg.wingScaleRange,
+      cfg.wingMinScale,
       1,
     );
     const wingLen = cfg.headWingLength * wingScale * s;

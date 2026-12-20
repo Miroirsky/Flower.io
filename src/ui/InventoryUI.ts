@@ -1,3 +1,11 @@
+import {
+  UI_INVENTORY_EMPTY_SEARCH_TEXT,
+  UI_INVENTORY_INSTRUCTION,
+  UI_INVENTORY_STACK_LABEL,
+  UI_INVENTORY_TITLE,
+  UI_INVENTORY_TOGGLE_KEY,
+  UI_INVENTORY_TOGGLE_KEY_LABEL,
+} from '../../values/ui';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
 import { RARITY_META, type Rarity } from '../data/rarities';
 import type { InventoryManager } from '../systems/InventoryManager';
@@ -29,7 +37,7 @@ export class InventoryUI {
   private readonly scrollArea: HTMLDivElement;
 
   private isOpen = false;
-  private stacked = true;
+  private stacked: boolean;
   private searchQuery = '';
 
   constructor(
@@ -40,6 +48,7 @@ export class InventoryUI {
     this.mount = mount;
     this.inventory = inventory;
     this.options = options;
+    this.stacked = inventory.isStackedPreferred();
 
     // 1. Blue toggle button with darker blue outline on the left side
     this.toggleButton = document.createElement('button');
@@ -47,19 +56,19 @@ export class InventoryUI {
     this.toggleButton.className = 'inventory-toggle-btn';
     this.toggleButton.setAttribute('aria-label', 'Toggle Inventory');
     this.toggleButton.setAttribute('aria-expanded', 'false');
-    this.toggleButton.title = 'Inventory [Z]';
+    this.toggleButton.title = `${UI_INVENTORY_TITLE} ${UI_INVENTORY_TOGGLE_KEY_LABEL}`;
 
     const bagIcon = createBagIconSvg();
     const keyBadge = document.createElement('span');
     keyBadge.className = 'inventory-toggle-key';
-    keyBadge.textContent = '[Z]';
+    keyBadge.textContent = UI_INVENTORY_TOGGLE_KEY_LABEL;
     this.toggleButton.append(bagIcon, keyBadge);
     this.toggleButton.addEventListener('click', this.handleToggleClick);
 
     // 2. Inventory panel modal
     this.panel = document.createElement('section');
     this.panel.className = 'inventory-panel';
-    this.panel.setAttribute('aria-label', 'Inventory');
+    this.panel.setAttribute('aria-label', UI_INVENTORY_TITLE);
     this.panel.hidden = true;
 
     const header = document.createElement('div');
@@ -67,12 +76,12 @@ export class InventoryUI {
 
     const title = document.createElement('h2');
     title.className = 'inventory-title outlined-text';
-    title.textContent = 'Inventory';
+    title.textContent = UI_INVENTORY_TITLE;
 
     this.closeButton = document.createElement('button');
     this.closeButton.type = 'button';
     this.closeButton.className = 'inventory-close-btn';
-    this.closeButton.setAttribute('aria-label', 'Close Inventory');
+    this.closeButton.setAttribute('aria-label', `Close ${UI_INVENTORY_TITLE}`);
     this.closeButton.textContent = '✕';
     this.closeButton.addEventListener('click', this.handleCloseClick);
 
@@ -80,7 +89,7 @@ export class InventoryUI {
 
     const instruction = document.createElement('p');
     instruction.className = 'inventory-instruction outlined-text';
-    instruction.textContent = 'Drag a petal to equip it.';
+    instruction.textContent = UI_INVENTORY_INSTRUCTION;
 
     // Controls row: Stack checkbox + Search input
     const controls = document.createElement('div');
@@ -91,14 +100,16 @@ export class InventoryUI {
 
     this.stackCheckboxBtn = document.createElement('button');
     this.stackCheckboxBtn.type = 'button';
-    this.stackCheckboxBtn.className = 'inventory-checkbox is-checked';
+    this.stackCheckboxBtn.className = this.stacked
+      ? 'inventory-checkbox is-checked'
+      : 'inventory-checkbox';
     this.stackCheckboxBtn.setAttribute('role', 'checkbox');
-    this.stackCheckboxBtn.setAttribute('aria-checked', 'true');
+    this.stackCheckboxBtn.setAttribute('aria-checked', String(this.stacked));
     this.stackCheckboxBtn.setAttribute('aria-label', 'Stack identical petals');
 
     const stackLabel = document.createElement('span');
     stackLabel.className = 'inventory-stack-label outlined-text';
-    stackLabel.textContent = 'Stack';
+    stackLabel.textContent = UI_INVENTORY_STACK_LABEL;
 
     this.stackGroup.addEventListener('click', this.handleStackToggle);
     this.stackGroup.append(this.stackCheckboxBtn, stackLabel);
@@ -198,7 +209,7 @@ export class InventoryUI {
     let totalRenderedCards = 0;
 
     for (const section of sections) {
-      if (hasSearchQuery && section.entries.length === 0) {
+      if (section.entries.length === 0) {
         continue;
       }
 
@@ -281,7 +292,7 @@ export class InventoryUI {
     if (hasSearchQuery && totalRenderedCards === 0) {
       const emptyMsg = document.createElement('div');
       emptyMsg.className = 'inventory-empty-search outlined-text';
-      emptyMsg.textContent = 'No petals found.';
+      emptyMsg.textContent = UI_INVENTORY_EMPTY_SEARCH_TEXT;
       this.scrollArea.appendChild(emptyMsg);
     }
   }
@@ -298,6 +309,7 @@ export class InventoryUI {
     this.stacked = !this.stacked;
     this.stackCheckboxBtn.classList.toggle('is-checked', this.stacked);
     this.stackCheckboxBtn.setAttribute('aria-checked', String(this.stacked));
+    this.inventory.setStackedPreferred(this.stacked);
     this.renderSections();
   };
 
@@ -314,7 +326,7 @@ export class InventoryUI {
       return;
     }
 
-    if (event.key === 'z' || event.key === 'Z') {
+    if (event.key.toLowerCase() === UI_INVENTORY_TOGGLE_KEY.toLowerCase()) {
       event.preventDefault();
       this.toggle();
     } else if (event.key === 'Escape' && this.isOpen) {

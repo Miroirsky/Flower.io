@@ -44,13 +44,16 @@ export class EnemySystem {
     const halfViewH = centerY / pixelsPerWorldUnit;
     const screenRadius = Math.hypot(halfViewW, halfViewH);
 
-    // 1. Periodic spawn attempts (every 10s, 20% chance for Baby Ant)
+    // 1. Periodic spawn attempts (interval & chance configured in values/enemies.ts)
     this.spawnTimer += deltaTime;
-    const { spawnAttemptInterval, spawnChance } = GAME_CONFIG.enemies;
-    while (this.spawnTimer >= spawnAttemptInterval) {
-      this.spawnTimer -= spawnAttemptInterval;
-      if (Math.random() < spawnChance) {
-        this.spawnOutsideViewport('baby_ant', player, halfViewW, halfViewH);
+    const { spawnAttemptInterval, spawnChance, defaultSpawnType } =
+      GAME_CONFIG.enemies;
+    if (spawnAttemptInterval > 0) {
+      while (this.spawnTimer >= spawnAttemptInterval) {
+        this.spawnTimer -= spawnAttemptInterval;
+        if (Math.random() < spawnChance) {
+          this.spawnOutsideViewport(defaultSpawnType, player, halfViewW, halfViewH);
+        }
       }
     }
 
@@ -104,7 +107,7 @@ export class EnemySystem {
       );
 
       if (distFromPlayer <= pickupDistance) {
-        this.inventory.addPetal(drop.petalId, 1);
+        this.inventory.addPetal(drop.petalId, 1, drop.rarity);
         this.removeLootAt(i);
         continue;
       }
@@ -142,6 +145,7 @@ export class EnemySystem {
         const angle = baseAngle + dropIndex * Math.PI + (Math.random() - 0.5) * 0.6;
         const drop = new LootDrop(
           rule.petalId,
+          rule.rarity,
           enemy.position.x,
           enemy.position.y,
           angle,

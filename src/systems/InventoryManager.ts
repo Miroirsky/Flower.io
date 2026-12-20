@@ -1,6 +1,16 @@
-import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
-import { INVENTORY_RARITY_ORDER, type Rarity } from '../data/rarities';
+import { UI_INVENTORY_DEFAULT_STACKED } from '../../values/ui';
+import {
+  isValidPetalId,
+  PETAL_DEFINITIONS,
+  type PetalTypeId,
+} from '../data/petals';
+import {
+  DEFAULT_PETAL_RARITY,
+  INVENTORY_RARITY_ORDER,
+  type Rarity,
+} from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
+import type { SaveSystem } from './SaveSystem';
 
 export interface InventoryItem {
   readonly instanceId: string;
@@ -27,11 +37,23 @@ export class InventoryManager {
   private readonly items: InventoryItem[] = [];
   private readonly equippedSlots: (InventoryItem | null)[];
   private readonly listeners = new Set<InventoryChangeListener>();
+  private readonly saveSystem: SaveSystem | null;
+  private stackedPreference: boolean = UI_INVENTORY_DEFAULT_STACKED;
   private nextInstanceSeq = 1;
 
-  constructor(slotCount: number = GAME_CONFIG.petals.slotCount) {
+  constructor(
+    saveSystem: SaveSystem | null = null,
+    slotCount: number = GAME_CONFIG.petals.slotCount,
+  ) {
+    this.saveSystem = saveSystem;
     this.equippedSlots = new Array<InventoryItem | null>(slotCount).fill(null);
-    this.seedStartingItems();
+
+    const loaded = this.saveSystem?.load(slotCount) ?? null;
+    if (loaded) {
+      this.hydrateFromSave(loaded.items, loaded.equippedSlots, loaded.stacked);
+    } else {
+      this.seedStartingItems();
+    }
   }
 
   public subscribe(listener: InventoryChangeListener): () => void {
@@ -60,16 +82,27 @@ export class InventoryManager {
     return this.items;
   }
 
-  public addPetal(petalId: PetalTypeId, count = 1, rarity?: Rarity): void {
-    if (count <= 0) {
+  public isStackedPreferred(): boolean {
+    return this.stackedPreference;
+  }
+
+  public setStackedPreferred(stacked: boolean): void {
+    if (this.stackedPreference === stacked) {
       return;
     }
-    const def = PETAL_DEFINITIONS[petalId];
-    const resolvedRarity = rarity ?? def.rarity;
+    this.stackedPreference = stacked;
+    this.persist();
+  }
+
+  public addPetal(petalId: PetalTypeId, count = 1, rarity?: Rarity): void {
+    if (count <= 0 || !isValidPetalId(petalId)) {
+      return;
+    }
+    const resolvedRarity = rarity ?? DEFAULT_PETAL_RARITY;
     for (let i = 0; i < count; i++) {
       this.items.push(this.createItem(petalId, resolvedRarity));
     }
-    this.notify();
+    this.persistAndNotify();
   }
 
   /**
@@ -93,7 +126,7 @@ export class InventoryManager {
       this.items.push(previouslyEquipped);
     }
 
-    this.notify();
+    this.persistAndNotify();
     return true;
   }
 
@@ -117,7 +150,7 @@ export class InventoryManager {
     const target = this.equippedSlots[toSlot];
     this.equippedSlots[toSlot] = source;
     this.equippedSlots[fromSlot] = target;
-    this.notify();
+    this.persistAndNotify();
     return true;
   }
 
@@ -133,12 +166,12 @@ export class InventoryManager {
 
     this.equippedSlots[slotIndex] = null;
     this.items.push(equipped);
-    this.notify();
+    this.persistAndNotify();
     return true;
   }
 
   /**
-   * Returns inventory items grouped into rarity sections (Rare, Unusual, Common),
+   * Returns inventory items grouped into rarity sections (ordered by RARITY_DISPLAY_ORDER),
    * filtered by searchQuery and optionally stacked by (petalId, rarity).
    */
   public getRaritySections(
@@ -210,26 +243,62 @@ export class InventoryManager {
     return { instanceId, petalId, rarity };
   }
 
+  private hydrateFromSave(
+    savedItems: readonly { petalId: PetalTypeId; rarity: Rarity }[],
+    savedEquipped: readonly ({ petalId: PetalTypeId; rarity: Rarity } | null)[],
+    savedStacked?: boolean,
+  ): void {
+    for (let i = 0; i < this.equippedSlots.length; i++) {
+      const entry = savedEquipped[i] ?? null;
+      if (entry) {
+        this.equippedSlots[i] = this.createItem(entry.petalId, entry.rarity);
+      }
+    }
+
+    for (const entry of savedItems) {
+      this.items.push(this.createItem(entry.petalId, entry.rarity));
+    }
+
+    if (typeof savedStacked === 'boolean') {
+      this.stackedPreference = savedStacked;
+    }
+  }
+
   private seedStartingItems(): void {
     const { startingEquipped, startingInventory } = GAME_CONFIG.petals;
 
     for (let i = 0; i < this.equippedSlots.length; i++) {
       const petalId = startingEquipped[i] ?? null;
-      if (petalId) {
-        const def = PETAL_DEFINITIONS[petalId];
-        this.equippedSlots[i] = this.createItem(petalId, def.rarity);
+      if (petalId && isValidPetalId(petalId)) {
+        this.equippedSlots[i] = this.createItem(petalId, DEFAULT_PETAL_RARITY);
       }
     }
 
     for (const entry of startingInventory) {
-      const def = PETAL_DEFINITIONS[entry.petalId];
+      if (!isValidPetalId(entry.petalId)) {
+        continue;
+      }
       for (let i = 0; i < entry.count; i++) {
-        this.items.push(this.createItem(entry.petalId, def.rarity));
+        this.items.push(this.createItem(entry.petalId, DEFAULT_PETAL_RARITY));
       }
     }
   }
 
-  private notify(): void {
+  private persist(): void {
+    this.saveSystem?.save({
+      items: this.items.map((item) => ({
+        petalId: item.petalId,
+        rarity: item.rarity,
+      })),
+      equippedSlots: this.equippedSlots.map((slot) =>
+        slot ? { petalId: slot.petalId, rarity: slot.rarity } : null,
+      ),
+      stacked: this.stackedPreference,
+    });
+  }
+
+  private persistAndNotify(): void {
+    this.persist();
     for (const listener of this.listeners) {
       listener();
     }

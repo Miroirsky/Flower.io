@@ -1,11 +1,13 @@
-import type { Rarity } from './rarities';
+import { PETALS } from '../../values/petals';
+import { hexToNumber } from '../utils/color';
+import { getRarityDamageMultiplier, type Rarity } from './rarities';
 
-export type PetalTypeId = 'sunflower' | 'rose';
+export type PetalTypeId = keyof typeof PETALS;
 
 export interface PetalDefinition {
   readonly id: PetalTypeId;
   readonly name: string;
-  readonly rarity: Rarity;
+  /** Base damage before rarity multiplier is applied. */
   readonly damage: number;
   /** Respawn cooldown in seconds after being destroyed. */
   readonly cooldown: number;
@@ -23,31 +25,33 @@ export interface PetalDefinition {
   readonly outlineWidth: number;
 }
 
-export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = {
-  sunflower: {
-    id: 'sunflower',
-    name: 'Sunflower',
-    rarity: 'common',
-    damage: 1,
-    cooldown: 1,
-    radius: 0.19,
-    fillColor: 0xffdf3b,
-    outlineColor: 0x2b2b2b,
-    fillCss: '#ffdf3b',
-    outlineCss: '#2b2b2b',
-    outlineWidth: 0.055,
+export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = (
+  Object.keys(PETALS) as PetalTypeId[]
+).reduce(
+  (acc, key) => {
+    const raw = PETALS[key];
+    acc[key] = {
+      id: key,
+      name: raw.name,
+      damage: raw.damage,
+      cooldown: raw.cooldown,
+      radius: raw.radius,
+      fillColor: hexToNumber(raw.fillColor),
+      outlineColor: hexToNumber(raw.outlineColor),
+      fillCss: raw.fillColor,
+      outlineCss: raw.outlineColor,
+      outlineWidth: raw.outlineWidth,
+    };
+    return acc;
   },
-  rose: {
-    id: 'rose',
-    name: 'Rose',
-    rarity: 'unusual',
-    damage: 0.5,
-    cooldown: 0.33,
-    radius: 0.19,
-    fillColor: 0xe64545,
-    outlineColor: 0x2b2b2b,
-    fillCss: '#e64545',
-    outlineCss: '#2b2b2b',
-    outlineWidth: 0.055,
-  },
-};
+  {} as Record<PetalTypeId, PetalDefinition>,
+);
+
+export function isValidPetalId(value: string): value is PetalTypeId {
+  return Object.prototype.hasOwnProperty.call(PETAL_DEFINITIONS, value);
+}
+
+/** Computes final petal damage = base petal damage * rarity damage multiplier. */
+export function computePetalDamage(petalId: PetalTypeId, rarity: Rarity): number {
+  return PETAL_DEFINITIONS[petalId].damage * getRarityDamageMultiplier(rarity);
+}

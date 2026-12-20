@@ -53,7 +53,7 @@ export function createBagIconSvg(): SVGSVGElement {
   tie.setAttribute('width', '16');
   tie.setAttribute('height', '4.2');
   tie.setAttribute('rx', '2.1');
-  tie.setAttribute('fill', '#4b7bb2');
+  tie.setAttribute('fill', 'var(--ui-toggle-btn-border, #4975a8)');
 
   svg.append(path, tie);
   return svg;
