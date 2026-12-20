@@ -36,7 +36,8 @@ export const GAME_CONFIG = {
   /** Direction arrow expressed in world units (1 world unit = 1 player diameter). */
   arrow: {
     color: 0x000000,
-    alpha: 0.5,
+    /** Opacity at maximum speed (5 world units/s); 0 when stationary. */
+    maxAlpha: 0.5,
     /** Exact stroke thickness of the arrow body and head in world units. */
     bodyWidth: 0.5,
     /** Distance from player center where the arrow tail starts (world units). */

@@ -16,8 +16,8 @@ export class DirectionArrow {
     this.graphics = new Graphics();
 
     // Render opaque strokes through an AlphaFilter so overlapping shaft/head joins
-    // composite at a uniform 50% opacity without double-darkening at the tip.
-    this.alphaFilter = new AlphaFilter({ alpha: GAME_CONFIG.arrow.alpha });
+    // composite at a uniform opacity without double-darkening at the tip.
+    this.alphaFilter = new AlphaFilter({ alpha: 0 });
     this.graphics.filters = [this.alphaFilter];
 
     this.view.addChild(this.graphics);
@@ -29,18 +29,24 @@ export class DirectionArrow {
     screenY: number,
     pixelsPerWorldUnit: number,
     cursorWorldOffset: Readonly<Vec2>,
+    currentSpeed: number,
   ): void {
     const dist = Math.hypot(cursorWorldOffset.x, cursorWorldOffset.y);
     const stopRadius = GAME_CONFIG.movement.stopRadius;
+    const opacity =
+      clamp(currentSpeed / GAME_CONFIG.movement.maxSpeed, 0, 1) *
+      GAME_CONFIG.arrow.maxAlpha;
 
     this.view.position.set(screenX, screenY);
     this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
 
-    if (dist <= stopRadius) {
+    if (dist <= stopRadius || opacity <= 0.001) {
+      this.alphaFilter.alpha = 0;
       this.view.visible = false;
       return;
     }
 
+    this.alphaFilter.alpha = opacity;
     this.view.visible = true;
     this.view.rotation = Math.atan2(cursorWorldOffset.y, cursorWorldOffset.x);
 

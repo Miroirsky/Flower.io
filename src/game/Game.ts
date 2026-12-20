@@ -151,6 +151,7 @@ export class Game {
         centerY,
         this.pixelsPerWorldUnit,
         this.player.getLookOffset(),
+        this.player.getSpeed(),
       );
     }
   }
@@ -188,6 +189,7 @@ export class Game {
       centerY,
       this.pixelsPerWorldUnit,
       cursorWorldOffset,
+      this.player.getSpeed(),
     );
   };
 
