@@ -1,6 +1,7 @@
 import { Application } from 'pixi.js';
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
+import { DirectionArrow } from '../rendering/DirectionArrow';
 import { InputManager } from '../systems/InputManager';
 import { MovementSystem } from '../systems/MovementSystem';
 import { clamp } from '../utils/math';
@@ -12,6 +13,7 @@ export class Game {
   private readonly app: Application;
 
   private background: Background | null = null;
+  private directionArrow: DirectionArrow | null = null;
   private player: Player | null = null;
   private inputManager: InputManager | null = null;
   private movementSystem: MovementSystem | null = null;
@@ -21,7 +23,8 @@ export class Game {
   private viewportWidth = 0;
   private viewportHeight = 0;
   private viewportResolution = 1;
-  private worldScale = 1;
+  private pixelsPerWorldUnit: number =
+    GAME_CONFIG.viewport.basePixelsPerWorldUnit;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -43,7 +46,10 @@ export class Game {
     this.viewportWidth = this.app.screen.width;
     this.viewportHeight = this.app.screen.height;
     this.viewportResolution = window.devicePixelRatio || 1;
-    this.worldScale = this.computeWorldScale(this.viewportWidth, this.viewportHeight);
+    this.pixelsPerWorldUnit = this.computePixelsPerWorldUnit(
+      this.viewportWidth,
+      this.viewportHeight,
+    );
 
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
@@ -51,10 +57,11 @@ export class Game {
     this.background = new Background(
       this.viewportWidth,
       this.viewportHeight,
-      this.worldScale,
+      this.pixelsPerWorldUnit,
     );
+    this.directionArrow = new DirectionArrow();
     this.player = new Player(0, 0);
-    this.player.syncVisuals(centerX, centerY, this.worldScale);
+    this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
 
     this.inputManager = new InputManager(this.app.canvas, {
       x: centerX,
@@ -63,6 +70,7 @@ export class Game {
     this.movementSystem = new MovementSystem();
 
     this.app.stage.addChild(this.background.view);
+    this.app.stage.addChild(this.directionArrow.view);
     this.app.stage.addChild(this.player.view);
 
     this.gameLoop = new GameLoop(this.app.ticker, this.update);
@@ -80,15 +88,25 @@ export class Game {
     this.gameLoop?.destroy();
     this.inputManager?.destroy();
     this.player?.destroy();
+    this.directionArrow?.destroy();
     this.background?.destroy();
     this.app.destroy(true, { children: true });
   }
 
-  private computeWorldScale(width: number, height: number): number {
-    const { referenceWidth, referenceHeight, minScale, maxScale } =
-      GAME_CONFIG.viewport;
-    const rawScale = Math.min(width / referenceWidth, height / referenceHeight);
-    return clamp(rawScale, minScale, maxScale);
+  private computePixelsPerWorldUnit(width: number, height: number): number {
+    const {
+      referenceWidth,
+      referenceHeight,
+      basePixelsPerWorldUnit,
+      minScale,
+      maxScale,
+    } = GAME_CONFIG.viewport;
+    const viewportScale = clamp(
+      Math.min(width / referenceWidth, height / referenceHeight),
+      minScale,
+      maxScale,
+    );
+    return basePixelsPerWorldUnit * viewportScale;
   }
 
   private syncViewportIfNeeded(): void {
@@ -109,23 +127,42 @@ export class Game {
     this.viewportWidth = this.app.screen.width;
     this.viewportHeight = this.app.screen.height;
     this.viewportResolution = resolution;
-    this.worldScale = this.computeWorldScale(this.viewportWidth, this.viewportHeight);
+    this.pixelsPerWorldUnit = this.computePixelsPerWorldUnit(
+      this.viewportWidth,
+      this.viewportHeight,
+    );
 
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
 
-    this.background?.resize(this.viewportWidth, this.viewportHeight, this.worldScale);
+    this.background?.resize(
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+    );
 
     if (this.player && this.inputManager) {
       if (!this.inputManager.hasPointerMoved()) {
         this.inputManager.setPointerPosition(centerX, centerY);
       }
-      this.player.syncVisuals(centerX, centerY, this.worldScale);
+      this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
+      this.directionArrow?.syncVisuals(
+        centerX,
+        centerY,
+        this.pixelsPerWorldUnit,
+        this.player.getLookOffset(),
+      );
     }
   }
 
   private readonly update = (deltaTime: number): void => {
-    if (!this.player || !this.inputManager || !this.movementSystem || !this.background) {
+    if (
+      !this.player ||
+      !this.directionArrow ||
+      !this.inputManager ||
+      !this.movementSystem ||
+      !this.background
+    ) {
       return;
     }
 
@@ -135,17 +172,23 @@ export class Game {
     const centerY = this.viewportHeight * 0.5;
     const pointer = this.inputManager.getPointerPosition();
 
-    // Convert screen cursor offset into world units so movement and eye tracking scale consistently
+    // Convert cursor screen offset into world units (1 world unit = 1 player diameter)
     const cursorWorldOffset = {
-      x: (pointer.x - centerX) / this.worldScale,
-      y: (pointer.y - centerY) / this.worldScale,
+      x: (pointer.x - centerX) / this.pixelsPerWorldUnit,
+      y: (pointer.y - centerY) / this.pixelsPerWorldUnit,
     };
 
     this.movementSystem.update(this.player, cursorWorldOffset, deltaTime);
 
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
-    this.player.syncVisuals(centerX, centerY, this.worldScale);
+    this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
+    this.directionArrow.syncVisuals(
+      centerX,
+      centerY,
+      this.pixelsPerWorldUnit,
+      cursorWorldOffset,
+    );
   };
 
   private readonly handleResize = (): void => {

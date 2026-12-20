@@ -4,7 +4,7 @@ varying vec2 vUV;
 
 uniform vec2 uViewportSize;
 uniform vec2 uCameraOffset;
-uniform float uWorldScale;
+uniform float uPixelsPerWorldUnit;
 uniform vec3 uBaseColor;
 uniform vec3 uDarkTone;
 uniform vec3 uLightTone;
@@ -118,23 +118,24 @@ vec2 organicLayer(
 }
 
 void main() {
-  // Center-anchored world coordinates scaled dynamically to the viewport
-  vec2 worldPos = ((vUV - 0.5) * uViewportSize) / max(uWorldScale, 0.0001) + uCameraOffset;
+  // Center-anchored world coordinates in world units (1 unit = 1 player diameter)
+  vec2 worldPos =
+    ((vUV - 0.5) * uViewportSize) / max(uPixelsPerWorldUnit, 0.0001) + uCameraOffset;
 
   // Very subtle broad atmospheric variation across the meadow
-  float broadNoise = valueNoise(worldPos * 0.0028 + vec2(17.3, 41.9));
-  float midNoise = valueNoise(worldPos * 0.0075 + vec2(83.1, 12.4));
+  float broadNoise = valueNoise(worldPos * 0.145 + vec2(17.3, 41.9));
+  float midNoise = valueNoise(worldPos * 0.39 + vec2(83.1, 12.4));
   float ambientShift = (broadNoise * 0.65 + midNoise * 0.35 - 0.5) * 0.14;
 
   vec3 color = uBaseColor;
   color = mix(color, uLightTone, max(ambientShift, 0.0));
   color = mix(color, uDarkTone, max(-ambientShift, 0.0));
 
-  // Four non-harmonic layers of organic shapes varying in scale, density and opacity
-  vec2 layer1 = organicLayer(worldPos, 210.0, 1.0, 0.62, 0.18, 0.36, 0.22);
-  vec2 layer2 = organicLayer(worldPos, 132.0, 2.0, 0.58, 0.15, 0.32, 0.20);
-  vec2 layer3 = organicLayer(worldPos, 84.0,  3.0, 0.52, 0.14, 0.29, 0.17);
-  vec2 layer4 = organicLayer(worldPos, 54.0,  4.0, 0.44, 0.12, 0.24, 0.13);
+  // Four non-harmonic layers of organic shapes in world units
+  vec2 layer1 = organicLayer(worldPos, 4.04, 1.0, 0.62, 0.18, 0.36, 0.22);
+  vec2 layer2 = organicLayer(worldPos, 2.54, 2.0, 0.58, 0.15, 0.32, 0.20);
+  vec2 layer3 = organicLayer(worldPos, 1.62, 3.0, 0.52, 0.14, 0.29, 0.17);
+  vec2 layer4 = organicLayer(worldPos, 1.04, 4.0, 0.44, 0.12, 0.24, 0.13);
 
   float totalDark = clamp(layer1.x + layer2.x + layer3.x + layer4.x, 0.0, 0.45);
   float totalLight = clamp(layer1.y + layer2.y + layer3.y + layer4.y, 0.0, 0.45);

@@ -7,7 +7,7 @@ export class Background {
   public readonly view: Mesh<MeshGeometry, Shader>;
   private readonly shader: Shader;
 
-  constructor(width: number, height: number, worldScale = 1) {
+  constructor(width: number, height: number, pixelsPerWorldUnit: number) {
     const geometry = new MeshGeometry({
       positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
       uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
@@ -29,8 +29,8 @@ export class Background {
             value: new Float32Array([0, 0]),
             type: 'vec2<f32>',
           },
-          uWorldScale: {
-            value: worldScale,
+          uPixelsPerWorldUnit: {
+            value: pixelsPerWorldUnit,
             type: 'f32',
           },
           uBaseColor: {
@@ -54,19 +54,19 @@ export class Background {
       shader: this.shader,
     });
 
-    this.resize(width, height, worldScale);
+    this.resize(width, height, pixelsPerWorldUnit);
   }
 
-  public resize(width: number, height: number, worldScale: number): void {
+  public resize(width: number, height: number, pixelsPerWorldUnit: number): void {
     this.view.scale.set(width, height);
 
     const uniforms = this.shader.resources.backgroundUniforms.uniforms as {
       uViewportSize: Float32Array;
-      uWorldScale: number;
+      uPixelsPerWorldUnit: number;
     };
     uniforms.uViewportSize[0] = width;
     uniforms.uViewportSize[1] = height;
-    uniforms.uWorldScale = worldScale;
+    uniforms.uPixelsPerWorldUnit = pixelsPerWorldUnit;
   }
 
   public setCameraOffset(x: number, y: number): void {
