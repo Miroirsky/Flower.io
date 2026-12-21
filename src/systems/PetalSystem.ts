@@ -5,15 +5,15 @@ import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import type { InventoryManager } from './InventoryManager';
 
-const SUNFLOWER_PETAL_ID = 'sunflower';
-/** Max distance (world units) from a Sunflower's orbit slot to detect enemies. */
-const SUNFLOWER_DETECTION_RADIUS = 2.5;
-/** Max distance (world units) a Sunflower can deviate from its orbit slot toward a target. */
-const SUNFLOWER_MAX_OFFSET = 2.2;
+const DAISY_PETAL_ID = 'custom_petal';
+/** Max distance (world units) from a Daisy's orbit slot to detect enemies. */
+const DAISY_DETECTION_RADIUS = 2.5;
+/** Max distance (world units) a Daisy can deviate from its orbit slot toward a target. */
+const DAISY_MAX_OFFSET = 2.2;
 /** Exponential smoothing rate when steering toward a targeted enemy. */
-const SUNFLOWER_CHASE_SMOOTHING = 7.5;
+const DAISY_CHASE_SMOOTHING = 7.5;
 /** Exponential smoothing rate when returning to the normal orbit slot. */
-const SUNFLOWER_RETURN_SMOOTHING = 5.5;
+const DAISY_RETURN_SMOOTHING = 5.5;
 
 export interface PetalSlotCooldownState {
   readonly slotIndex: number;
@@ -79,8 +79,8 @@ export class PetalSystem {
       let worldX = orbitX;
       let worldY = orbitY;
 
-      if (petal.definition.id === SUNFLOWER_PETAL_ID && petal.isAlive()) {
-        const offset = this.updateSunflowerTargeting(
+      if (petal.definition.id === DAISY_PETAL_ID && petal.isAlive()) {
+        const offset = this.updateDaisyTargeting(
           petal,
           orbitX,
           orbitY,
@@ -157,7 +157,7 @@ export class PetalSystem {
     this.syncSlotsFromInventory();
   }
 
-  private updateSunflowerTargeting(
+  private updateDaisyTargeting(
     petal: Petal,
     orbitX: number,
     orbitY: number,
@@ -169,7 +169,7 @@ export class PetalSystem {
     const currentX = orbitX + prevOffset.x;
     const currentY = orbitY + prevOffset.y;
 
-    const detectionRadiusSq = SUNFLOWER_DETECTION_RADIUS * SUNFLOWER_DETECTION_RADIUS;
+    const detectionRadiusSq = DAISY_DETECTION_RADIUS * DAISY_DETECTION_RADIUS;
     let closestEnemy: Enemy | null = null;
     let closestDistSq = Infinity;
 
@@ -179,14 +179,14 @@ export class PetalSystem {
         continue;
       }
 
-      // Only consider enemies within the Sunflower's limited detection radius around its orbit slot
+      // Only consider enemies within Daisy's limited detection radius around its orbit slot
       const odx = enemy.position.x - orbitX;
       const ody = enemy.position.y - orbitY;
       if (odx * odx + ody * ody > detectionRadiusSq) {
         continue;
       }
 
-      // Prioritize the closest enemy to the Sunflower
+      // Prioritize the closest enemy to the Daisy
       const pdx = enemy.position.x - currentX;
       const pdy = enemy.position.y - currentY;
       const distSq = pdx * pdx + pdy * pdy;
@@ -198,20 +198,20 @@ export class PetalSystem {
 
     let desiredX = 0;
     let desiredY = 0;
-    let smoothing = SUNFLOWER_RETURN_SMOOTHING;
+    let smoothing = DAISY_RETURN_SMOOTHING;
 
     if (closestEnemy) {
       let dx = closestEnemy.position.x - orbitX;
       let dy = closestEnemy.position.y - orbitY;
       const dist = Math.hypot(dx, dy);
-      if (dist > SUNFLOWER_MAX_OFFSET) {
-        const scale = SUNFLOWER_MAX_OFFSET / dist;
+      if (dist > DAISY_MAX_OFFSET) {
+        const scale = DAISY_MAX_OFFSET / dist;
         dx *= scale;
         dy *= scale;
       }
       desiredX = dx * spawnProgress;
       desiredY = dy * spawnProgress;
-      smoothing = SUNFLOWER_CHASE_SMOOTHING;
+      smoothing = DAISY_CHASE_SMOOTHING;
     }
 
     const alpha = 1 - Math.exp(-smoothing * Math.max(deltaTime, 0));
