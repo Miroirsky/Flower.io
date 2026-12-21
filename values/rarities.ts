@@ -46,7 +46,7 @@ export const RARITIES = {
   },
   uncommon: {
     label: 'Uncommon',
-    damageMultiplier: 2.25,
+    damageMultiplier: 2,
     craftSuccessChance: 0.45,
     cardFill: '#7eef6d',
     cardBorder: '#5dc24e',
@@ -54,7 +54,7 @@ export const RARITIES = {
   },
   rare: {
     label: 'Rare',
-    damageMultiplier: 4.5,
+    damageMultiplier: 3.25,
     craftSuccessChance: 0.225,
     cardFill: '#5468e6',
     cardBorder: '#3b4cb5',
@@ -62,7 +62,7 @@ export const RARITIES = {
   },
   epic: {
     label: 'Epic',
-    damageMultiplier: 7,
+    damageMultiplier: 5,
     craftSuccessChance: 0.085,
     cardFill: '#a64de6',
     cardBorder: '#7b32b0',
@@ -70,7 +70,7 @@ export const RARITIES = {
   },
   legendary: {
     label: 'Legendary',
-    damageMultiplier: 10,
+    damageMultiplier: 7.5,
     craftSuccessChance: 0.04,
     cardFill: '#f5c542',
     cardBorder: '#c49622',
@@ -78,7 +78,7 @@ export const RARITIES = {
   },
   mythic: {
     label: 'Mythic',
-    damageMultiplier: 15,
+    damageMultiplier: 10,
     craftSuccessChance: 0.015,
     cardFill: '#e64545',
     cardBorder: '#b02e2e',
@@ -86,7 +86,7 @@ export const RARITIES = {
   },
   divine: {
     label: 'Divine',
-    damageMultiplier: 35,
+    damageMultiplier: 15,
     craftSuccessChance: 0.0065,
     cardFill: '#9e6238',
     cardBorder: '#734423',
@@ -94,7 +94,7 @@ export const RARITIES = {
   },
   secret: {
     label: 'Secret',
-    damageMultiplier: 100,
+    damageMultiplier: 20,
     craftSuccessChance: 0.0022,
     cardFill: '#4a4a4a',
     cardBorder: '#2c2c2c',

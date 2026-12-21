@@ -47,8 +47,8 @@ export const ENEMIES = {
       {
         chance: 0.85,
         rewards: [
-          { petalId: 'daisy', rarity: 'basic', quantity: 1 },
-          { petalId: 'daisy', rarity: 'basic', quantity: 2 },
+          { petalId: 'custom_petal', rarity: 'basic', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'basic', quantity: 2 },
           { petalId: 'sunflower', rarity: 'basic', quantity: 1 },
         ],
       },
@@ -65,7 +65,7 @@ export const ENEMIES = {
         rewards: [
           { petalId: 'sunflower', rarity: 'common', quantity: 2 },
           { petalId: 'rose', rarity: 'common', quantity: 1 },
-          { petalId: 'daisy', rarity: 'common', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'common', quantity: 1 },
         ],
       },
       {
@@ -73,14 +73,14 @@ export const ENEMIES = {
         rewards: [
           { petalId: 'sunflower', rarity: 'uncommon', quantity: 1 },
           { petalId: 'rose', rarity: 'uncommon', quantity: 1 },
-          { petalId: 'daisy', rarity: 'common', quantity: 2 },
+          { petalId: 'custom_petal', rarity: 'common', quantity: 2 },
         ],
       },
     ],
   },
   worker_ant: {
     name: 'Worker Ant',
-    rarity: 'basic',
+    rarity: 'common',
     maxHp: 25,
     radius: 0.5,
     bodyColor: '#575757',
@@ -108,7 +108,7 @@ export const ENEMIES = {
       {
         chance: 0.35,
         rewards: [
-          { petalId: 'daisy', rarity: 'uncommon', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'uncommon', quantity: 1 },
           { petalId: 'rose', rarity: 'common', quantity: 1 },
           { petalId: 'sunflower', rarity: 'uncommon', quantity: 1 },
         ],
@@ -119,15 +119,15 @@ export const ENEMIES = {
           { petalId: 'sunflower', rarity: 'uncommon', quantity: 2 },
           { petalId: 'sunflower', rarity: 'rare', quantity: 1 },
           { petalId: 'rose', rarity: 'uncommon', quantity: 1 },
-          { petalId: 'daisy', rarity: 'uncommon', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'uncommon', quantity: 1 },
         ],
       },
       {
         chance: 0.03,
         rewards: [
           { petalId: 'rose', rarity: 'epic', quantity: 1 },
-          { petalId: 'daisy', rarity: 'rare', quantity: 5 },
-          { petalId: 'daisy', rarity: 'epic', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'rare', quantity: 5 },
+          { petalId: 'custom_petal', rarity: 'epic', quantity: 1 },
           { petalId: 'sunflower', rarity: 'epic', quantity: 1 },
         ],
       },
@@ -135,7 +135,7 @@ export const ENEMIES = {
   },
   custom_ant: {
     name: 'Mite',
-    rarity: 'basic',
+    rarity: 'common',
     maxHp: 15,
     radius: 0.25,
     bodyColor: '#dd8c69',
@@ -158,7 +158,7 @@ export const ENEMIES = {
         rewards: [
           { petalId: 'sunflower', rarity: 'common', quantity: 1 },
           { petalId: 'rose', rarity: 'basic', quantity: 1 },
-          { petalId: 'daisy', rarity: 'common', quantity: 2 },
+          { petalId: 'custom_petal', rarity: 'common', quantity: 2 },
           { petalId: 'sunflower', rarity: 'basic', quantity: 2 },
         ],
       },
@@ -166,7 +166,7 @@ export const ENEMIES = {
         chance: 0.01,
         rewards: [
           { petalId: 'rose', rarity: 'rare', quantity: 1 },
-          { petalId: 'daisy', rarity: 'epic', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'epic', quantity: 1 },
         ],
       },
       {
@@ -174,7 +174,7 @@ export const ENEMIES = {
         rewards: [
           { petalId: 'sunflower', rarity: 'basic', quantity: 10 },
           { petalId: 'rose', rarity: 'basic', quantity: 10 },
-          { petalId: 'daisy', rarity: 'basic', quantity: 10 },
+          { petalId: 'custom_petal', rarity: 'basic', quantity: 10 },
         ],
       },
     ],
