@@ -11,8 +11,18 @@ export interface PetalSlotDragStart {
   readonly event: PointerEvent;
 }
 
+export interface PetalSlotHoverPayload {
+  readonly petalId: PetalTypeId;
+  readonly rarity: Rarity;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
 export interface PetalBarUIOptions {
   readonly onSlotPointerDown: (payload: PetalSlotDragStart) => void;
+  readonly onSlotHover?: (payload: PetalSlotHoverPayload) => void;
+  readonly onSlotHoverMove?: (clientX: number, clientY: number) => void;
+  readonly onSlotHoverEnd?: () => void;
 }
 
 interface SlotDomRefs {
@@ -78,6 +88,33 @@ export class PetalBarUI {
       cooldownOverlay.append(cooldownFill, cooldownLabel);
       slotEl.append(content, cooldownOverlay);
 
+      slotEl.addEventListener('pointerenter', (event) => {
+        const equipped = this.inventory.getEquippedSlot(i);
+        if (!equipped) {
+          this.options.onSlotHoverEnd?.();
+          return;
+        }
+        this.options.onSlotHover?.({
+          petalId: equipped.petalId,
+          rarity: equipped.rarity,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+      });
+
+      slotEl.addEventListener('pointermove', (event) => {
+        const equipped = this.inventory.getEquippedSlot(i);
+        if (!equipped) {
+          this.options.onSlotHoverEnd?.();
+          return;
+        }
+        this.options.onSlotHoverMove?.(event.clientX, event.clientY);
+      });
+
+      slotEl.addEventListener('pointerleave', () => {
+        this.options.onSlotHoverEnd?.();
+      });
+
       slotEl.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) {
           return;
@@ -87,6 +124,7 @@ export class PetalBarUI {
           return;
         }
         event.preventDefault();
+        this.options.onSlotHoverEnd?.();
         this.options.onSlotPointerDown({
           slotIndex: i,
           petalId: equipped.petalId,

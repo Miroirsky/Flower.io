@@ -18,9 +18,19 @@ export interface InventoryCardDragStart {
   readonly event: PointerEvent;
 }
 
+export interface PetalHoverPayload {
+  readonly petalId: PetalTypeId;
+  readonly rarity: Rarity;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
 export interface InventoryUIOptions {
   readonly onCardPointerDown: (payload: InventoryCardDragStart) => void;
   readonly onOpen?: () => void;
+  readonly onCardHover?: (payload: PetalHoverPayload) => void;
+  readonly onCardHoverMove?: (clientX: number, clientY: number) => void;
+  readonly onCardHoverEnd?: () => void;
 }
 
 export class InventoryUI {
@@ -168,6 +178,7 @@ export class InventoryUI {
     this.toggleButton.setAttribute('aria-expanded', 'false');
     this.toggleButton.classList.remove('is-active');
     this.searchInput.blur();
+    this.options.onCardHoverEnd?.();
   }
 
   public toggle(): void {
@@ -203,6 +214,7 @@ export class InventoryUI {
   }
 
   private renderSections(): void {
+    this.options.onCardHoverEnd?.();
     const sections = this.inventory.getRaritySections(
       this.searchQuery,
       this.stacked,
@@ -272,11 +284,29 @@ export class InventoryUI {
             card.appendChild(qtyBadge);
           }
 
+          card.addEventListener('pointerenter', (event) => {
+            this.options.onCardHover?.({
+              petalId: entry.petalId,
+              rarity: entry.rarity,
+              clientX: event.clientX,
+              clientY: event.clientY,
+            });
+          });
+
+          card.addEventListener('pointermove', (event) => {
+            this.options.onCardHoverMove?.(event.clientX, event.clientY);
+          });
+
+          card.addEventListener('pointerleave', () => {
+            this.options.onCardHoverEnd?.();
+          });
+
           card.addEventListener('pointerdown', (event) => {
             if (event.button !== 0) {
               return;
             }
             event.preventDefault();
+            this.options.onCardHoverEnd?.();
             this.options.onCardPointerDown({
               instanceId: entry.instanceId,
               petalId: entry.petalId,

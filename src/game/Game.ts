@@ -14,6 +14,7 @@ import { applyUiTheme } from '../ui/applyUiTheme';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
+import { PetalTooltipUI } from '../ui/PetalTooltipUI';
 import { SettingsUI } from '../ui/SettingsUI';
 import { clamp } from '../utils/math';
 import { GAME_CONFIG } from './config';
@@ -38,6 +39,7 @@ export class Game {
   private inventoryUI: InventoryUI | null = null;
   private settingsUI: SettingsUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
+  private petalTooltipUI: PetalTooltipUI | null = null;
   private dragDropController: DragDropController | null = null;
   private gameLoop: GameLoop | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -112,9 +114,20 @@ export class Game {
     this.hudLayer.className = 'hud-layer';
     this.container.appendChild(this.hudLayer);
 
+    this.petalTooltipUI = new PetalTooltipUI(this.hudLayer);
+
     this.inventoryUI = new InventoryUI(this.hudLayer, this.inventoryManager, {
       onOpen: () => {
         this.settingsUI?.close();
+      },
+      onCardHover: ({ petalId, rarity, clientX, clientY }) => {
+        this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
+      },
+      onCardHoverMove: (clientX, clientY) => {
+        this.petalTooltipUI?.move(clientX, clientY);
+      },
+      onCardHoverEnd: () => {
+        this.petalTooltipUI?.hide();
       },
       onCardPointerDown: ({ instanceId, petalId, rarity, event }) => {
         this.dragDropController?.startFromInventory(
@@ -135,6 +148,15 @@ export class Game {
     });
 
     this.petalBarUI = new PetalBarUI(this.hudLayer, this.inventoryManager, {
+      onSlotHover: ({ petalId, rarity, clientX, clientY }) => {
+        this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
+      },
+      onSlotHoverMove: (clientX, clientY) => {
+        this.petalTooltipUI?.move(clientX, clientY);
+      },
+      onSlotHoverEnd: () => {
+        this.petalTooltipUI?.hide();
+      },
       onSlotPointerDown: ({ slotIndex, petalId, rarity, event }) => {
         this.dragDropController?.startFromPetalSlot(
           slotIndex,
@@ -166,6 +188,7 @@ export class Game {
     this.resizeObserver = null;
     this.gameLoop?.destroy();
     this.dragDropController?.destroy();
+    this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
     this.settingsUI?.destroy();
     this.inventoryUI?.destroy();

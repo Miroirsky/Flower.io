@@ -24,8 +24,7 @@ export const STARTING_EQUIPPED_PETALS = [
 
 /** Starting unequipped petals in the inventory used only when no saved inventory exists. */
 export const STARTING_INVENTORY_PETALS = [
-  { petalId: 'sunflower', count: 3 },
-  { petalId: 'rose', count: 2 },
+  { petalId: 'rose', count: 1 },
 ] as const;
 
 /** Base petal definitions. Final damage = base damage * rarity damageMultiplier. */
@@ -38,6 +37,8 @@ export const PETALS = {
     fillColor: '#ffdf3b',
     outlineColor: '#cbb12d',
     outlineWidth: 0.055,
+    tip: 'A balanced flower with moderate damage and cooldown.',
+    description: 'A cheerful flower that radiates warmth and positivity.',
   },
   rose: {
     name: 'Rose',
@@ -47,5 +48,7 @@ export const PETALS = {
     fillColor: '#e64545',
     outlineColor: '#b92b2b',
     outlineWidth: 0.055,
+    tip: 'Good for quick damaging but low damage per hit.',
+    description: 'A classic flower known for its beauty and fragrance.',
   },
 } as const;

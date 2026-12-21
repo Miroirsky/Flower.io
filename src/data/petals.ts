@@ -23,6 +23,10 @@ export interface PetalDefinition {
   readonly outlineCss: string;
   /** Outline stroke width in world units. */
   readonly outlineWidth: number;
+  /** Gameplay tip shown in tooltips. */
+  readonly tip: string;
+  /** Flavor description shown in tooltips. */
+  readonly description: string;
 }
 
 export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = (
@@ -41,6 +45,8 @@ export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = (
       fillCss: raw.fillColor,
       outlineCss: raw.outlineColor,
       outlineWidth: raw.outlineWidth,
+      tip: raw.tip,
+      description: raw.description,
     };
     return acc;
   },
@@ -54,4 +60,11 @@ export function isValidPetalId(value: string): value is PetalTypeId {
 /** Computes final petal damage = base petal damage * rarity damage multiplier. */
 export function computePetalDamage(petalId: PetalTypeId, rarity: Rarity): number {
   return PETAL_DEFINITIONS[petalId].damage * getRarityDamageMultiplier(rarity);
+}
+
+/** Computes petal damage per second (damage / cooldown). */
+export function computePetalDps(petalId: PetalTypeId, rarity: Rarity): number {
+  const damage = computePetalDamage(petalId, rarity);
+  const cooldown = PETAL_DEFINITIONS[petalId].cooldown;
+  return cooldown > 0 ? damage / cooldown : damage;
 }
