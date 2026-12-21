@@ -531,7 +531,8 @@ export class Game {
   private saveGameData(): boolean {
     const savedInventory = this.inventoryManager?.saveNow() ?? false;
     const savedSettings = this.settingsManager?.saveNow() ?? false;
-    return savedInventory || savedSettings;
+    const savedMusic = this.musicSystem?.saveNow() ?? false;
+    return savedInventory || savedSettings || savedMusic;
   }
 
   private resetGameData(): void {

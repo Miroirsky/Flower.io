@@ -19,6 +19,7 @@ interface StoredMusicPrefs {
   readonly volumePercent?: unknown;
   readonly enabledIds?: unknown;
   readonly currentTrackId?: unknown;
+  readonly paused?: unknown;
 }
 
 const MUSIC_STORAGE_KEY = 'fower_io_music_prefs_v1';
@@ -52,8 +53,10 @@ export class MusicSystem {
     this.audio.addEventListener('play', this.handleAudioPlay);
     this.audio.addEventListener('pause', this.handleAudioPause);
 
-    // Attempt automatic playback of the selected track(s) on launch
-    this.startAutoPlay();
+    // Restore saved playback state: auto-play the last music unless the user paused it
+    if (!this.pausedByUser) {
+      this.startAutoPlay();
+    }
   }
 
   public subscribe(listener: MusicChangeListener): () => void {
@@ -161,6 +164,7 @@ export class MusicSystem {
       this.clearGestureListeners();
       this.audio.pause();
       this.isPlaying = false;
+      this.savePreferences();
       this.notify();
       return;
     }
@@ -199,6 +203,10 @@ export class MusicSystem {
     }
   }
 
+  public saveNow(): boolean {
+    return this.savePreferences();
+  }
+
   public destroy(): void {
     this.destroyed = true;
     this.clearGestureListeners();
@@ -212,10 +220,11 @@ export class MusicSystem {
   }
 
   private startAutoPlay(): void {
+    if (this.pausedByUser) {
+      return;
+    }
     const preferred =
-      this.currentTrackId && this.enabledTrackIds.has(this.currentTrackId)
-        ? this.getCurrentTrack()
-        : this.getFirstEnabledTrack();
+      this.getCurrentTrack() ?? this.getFirstEnabledTrack();
 
     if (!preferred) {
       return;
@@ -394,7 +403,7 @@ export class MusicSystem {
 
   private readonly handleFirstGesture = (): void => {
     this.clearGestureListeners();
-    if (this.destroyed || this.pausedByUser || this.enabledTrackIds.size === 0) {
+    if (this.destroyed || this.pausedByUser) {
       return;
     }
     this.startAutoPlay();
@@ -433,21 +442,28 @@ export class MusicSystem {
       ) {
         this.currentTrackId = parsed.currentTrackId;
       }
+
+      if (typeof parsed.paused === 'boolean') {
+        this.pausedByUser = parsed.paused;
+      }
     } catch {
       // Ignore storage errors gracefully
     }
   }
 
-  private savePreferences(): void {
+  private savePreferences(): boolean {
     try {
       const payload = {
         volumePercent: this.volumePercent,
         enabledIds: Array.from(this.enabledTrackIds),
         currentTrackId: this.currentTrackId,
+        paused: this.pausedByUser,
       };
       window.localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
+      return true;
     } catch {
       // Ignore storage errors gracefully
+      return false;
     }
   }
 
