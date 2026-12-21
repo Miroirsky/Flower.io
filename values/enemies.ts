@@ -4,7 +4,7 @@
 export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.25;
 
 /** Probability (0 to 1) of spawning an enemy on each attempt. */
-export const ENEMY_SPAWN_CHANCE = 0.1;
+export const ENEMY_SPAWN_CHANCE = 0.5;
 
 /** Min/max distance (world units) outside the visible screen edge for spawns. */
 export const ENEMY_SPAWN_MARGIN_MIN = 1;
