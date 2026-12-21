@@ -2,13 +2,16 @@ import { UI_DRAG_THRESHOLD_PX } from '../../values/ui';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
 import { RARITY_META, type Rarity } from '../data/rarities';
 import type { InventoryManager } from '../systems/InventoryManager';
+import type { CraftUI } from './CraftUI';
 import type { InventoryUI } from './InventoryUI';
 import type { PetalBarUI } from './PetalBarUI';
 import { createPetalIconSvg } from './petalIcon';
 
 type DragSource =
   | { kind: 'inventory'; instanceId: string }
-  | { kind: 'slot'; slotIndex: number };
+  | { kind: 'slot'; slotIndex: number }
+  | { kind: 'craft-collection' }
+  | { kind: 'craft-slot'; slotIndex: number };
 
 interface ActiveDrag {
   readonly source: DragSource;
@@ -17,6 +20,7 @@ interface ActiveDrag {
   readonly pointerId: number;
   readonly startX: number;
   readonly startY: number;
+  readonly initialShiftKey: boolean;
   hasMovedPastThreshold: boolean;
   ghostEl: HTMLDivElement | null;
 }
@@ -28,6 +32,7 @@ export class DragDropController {
   private readonly inventory: InventoryManager;
   private readonly inventoryUI: InventoryUI;
   private readonly petalBarUI: PetalBarUI;
+  private readonly craftUI: CraftUI | null;
 
   private activeDrag: ActiveDrag | null = null;
 
@@ -36,11 +41,13 @@ export class DragDropController {
     inventory: InventoryManager,
     inventoryUI: InventoryUI,
     petalBarUI: PetalBarUI,
+    craftUI: CraftUI | null = null,
   ) {
     this.mount = mount;
     this.inventory = inventory;
     this.inventoryUI = inventoryUI;
     this.petalBarUI = petalBarUI;
+    this.craftUI = craftUI;
 
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
@@ -61,6 +68,7 @@ export class DragDropController {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      initialShiftKey: event.shiftKey,
       hasMovedPastThreshold: false,
       ghostEl: null,
     };
@@ -80,6 +88,46 @@ export class DragDropController {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      initialShiftKey: event.shiftKey,
+      hasMovedPastThreshold: false,
+      ghostEl: null,
+    };
+  }
+
+  public startFromCraftCollection(
+    petalId: PetalTypeId,
+    rarity: Rarity,
+    event: PointerEvent,
+  ): void {
+    this.cancelDrag();
+    this.activeDrag = {
+      source: { kind: 'craft-collection' },
+      petalId,
+      rarity,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      initialShiftKey: event.shiftKey,
+      hasMovedPastThreshold: false,
+      ghostEl: null,
+    };
+  }
+
+  public startFromCraftSlot(
+    slotIndex: number,
+    petalId: PetalTypeId,
+    rarity: Rarity,
+    event: PointerEvent,
+  ): void {
+    this.cancelDrag();
+    this.activeDrag = {
+      source: { kind: 'craft-slot', slotIndex },
+      petalId,
+      rarity,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      initialShiftKey: event.shiftKey,
       hasMovedPastThreshold: false,
       ghostEl: null,
     };
@@ -117,6 +165,31 @@ export class DragDropController {
       drag.ghostEl.style.top = `${event.clientY}px`;
     }
 
+    if (
+      drag.source.kind === 'craft-collection' ||
+      drag.source.kind === 'craft-slot'
+    ) {
+      this.petalBarUI.setDropHighlight(-1);
+      const hoveredCraftSlot =
+        this.craftUI?.getCraftSlotIndexAtPoint(event.clientX, event.clientY) ??
+        -1;
+      if (hoveredCraftSlot !== -1 && this.craftUI) {
+        const isValid =
+          drag.source.kind === 'craft-slot'
+            ? hoveredCraftSlot !== drag.source.slotIndex
+            : this.craftUI.canDropFromCollection(
+                hoveredCraftSlot,
+                drag.petalId,
+                drag.rarity,
+              );
+        this.craftUI.setDropHighlight(hoveredCraftSlot, isValid);
+      } else {
+        this.craftUI?.setDropHighlight(-1, true);
+      }
+      return;
+    }
+
+    this.craftUI?.setDropHighlight(-1, true);
     const hoveredSlot = this.petalBarUI.getSlotIndexAtPoint(
       event.clientX,
       event.clientY,
@@ -127,6 +200,48 @@ export class DragDropController {
   private readonly handlePointerUp = (event: PointerEvent): void => {
     const drag = this.activeDrag;
     if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+
+    const shiftActive = event.shiftKey || drag.initialShiftKey;
+
+    if (drag.source.kind === 'craft-collection') {
+      if (drag.hasMovedPastThreshold) {
+        const targetCraftSlot =
+          this.craftUI?.getCraftSlotIndexAtPoint(event.clientX, event.clientY) ??
+          -1;
+        if (targetCraftSlot !== -1) {
+          this.craftUI?.handleCollectionDrop(
+            targetCraftSlot,
+            drag.petalId,
+            drag.rarity,
+          );
+        }
+      } else {
+        this.craftUI?.handleCollectionClick(
+          drag.petalId,
+          drag.rarity,
+          shiftActive,
+        );
+      }
+      this.cancelDrag();
+      return;
+    }
+
+    if (drag.source.kind === 'craft-slot') {
+      if (drag.hasMovedPastThreshold) {
+        const targetCraftSlot =
+          this.craftUI?.getCraftSlotIndexAtPoint(event.clientX, event.clientY) ??
+          -1;
+        this.craftUI?.handleCraftSlotDrop(
+          drag.source.slotIndex,
+          targetCraftSlot,
+          shiftActive,
+        );
+      } else {
+        this.craftUI?.handleCraftSlotClick(drag.source.slotIndex, shiftActive);
+      }
+      this.cancelDrag();
       return;
     }
 
@@ -150,6 +265,12 @@ export class DragDropController {
           this.inventory.unequipSlot(drag.source.slotIndex);
         }
       }
+    } else if (shiftActive) {
+      if (drag.source.kind === 'inventory') {
+        this.inventory.equipToFirstEmptySlot(drag.source.instanceId);
+      } else if (drag.source.kind === 'slot') {
+        this.inventory.unequipSlot(drag.source.slotIndex);
+      }
     }
 
     this.cancelDrag();
@@ -172,6 +293,7 @@ export class DragDropController {
     this.activeDrag.ghostEl?.remove();
     this.activeDrag = null;
     this.petalBarUI.setDropHighlight(-1);
+    this.craftUI?.setDropHighlight(-1, true);
     document.body.classList.remove('is-dragging-petal');
   }
 

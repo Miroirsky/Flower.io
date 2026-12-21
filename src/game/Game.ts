@@ -3,6 +3,7 @@ import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
 import { CombatSystem } from '../systems/CombatSystem';
+import { CraftingSystem } from '../systems/CraftingSystem';
 import { EnemySystem } from '../systems/EnemySystem';
 import { InputManager } from '../systems/InputManager';
 import { InventoryManager } from '../systems/InventoryManager';
@@ -11,6 +12,7 @@ import { PetalSystem } from '../systems/PetalSystem';
 import { SaveSystem } from '../systems/SaveSystem';
 import { SettingsManager } from '../systems/SettingsManager';
 import { applyUiTheme } from '../ui/applyUiTheme';
+import { CraftUI } from '../ui/CraftUI';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
@@ -32,11 +34,13 @@ export class Game {
   private saveSystem: SaveSystem | null = null;
   private settingsManager: SettingsManager | null = null;
   private inventoryManager: InventoryManager | null = null;
+  private craftingSystem: CraftingSystem | null = null;
   private petalSystem: PetalSystem | null = null;
   private enemySystem: EnemySystem | null = null;
   private combatSystem: CombatSystem | null = null;
   private hudLayer: HTMLDivElement | null = null;
   private inventoryUI: InventoryUI | null = null;
+  private craftUI: CraftUI | null = null;
   private settingsUI: SettingsUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
   private petalTooltipUI: PetalTooltipUI | null = null;
@@ -96,6 +100,7 @@ export class Game {
     this.movementSystem = new MovementSystem();
     this.saveSystem = new SaveSystem();
     this.inventoryManager = new InventoryManager(this.saveSystem);
+    this.craftingSystem = new CraftingSystem(this.inventoryManager);
     this.settingsManager = new SettingsManager(this.saveSystem);
     this.petalSystem = new PetalSystem(this.inventoryManager);
     this.enemySystem = new EnemySystem(this.inventoryManager);
@@ -119,6 +124,7 @@ export class Game {
     this.inventoryUI = new InventoryUI(this.hudLayer, this.inventoryManager, {
       onOpen: () => {
         this.settingsUI?.close();
+        this.craftUI?.close();
       },
       onCardHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -139,9 +145,41 @@ export class Game {
       },
     });
 
+    this.craftUI = new CraftUI(this.hudLayer, this.craftingSystem, {
+      onOpen: () => {
+        this.inventoryUI?.close();
+        this.settingsUI?.close();
+      },
+      onCardHover: ({ petalId, rarity, clientX, clientY }) => {
+        this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
+      },
+      onCardHoverMove: (clientX, clientY) => {
+        this.petalTooltipUI?.move(clientX, clientY);
+      },
+      onCardHoverEnd: () => {
+        this.petalTooltipUI?.hide();
+      },
+      onCollectionPointerDown: ({ petalId, rarity, event }) => {
+        this.dragDropController?.startFromCraftCollection(
+          petalId,
+          rarity,
+          event,
+        );
+      },
+      onCraftSlotPointerDown: ({ slotIndex, petalId, rarity, event }) => {
+        this.dragDropController?.startFromCraftSlot(
+          slotIndex,
+          petalId,
+          rarity,
+          event,
+        );
+      },
+    });
+
     this.settingsUI = new SettingsUI(this.hudLayer, this.settingsManager, {
       onOpen: () => {
         this.inventoryUI?.close();
+        this.craftUI?.close();
       },
       onSave: () => this.saveGameData(),
       onResetData: () => this.resetGameData(),
@@ -172,6 +210,7 @@ export class Game {
       this.inventoryManager,
       this.inventoryUI,
       this.petalBarUI,
+      this.craftUI,
     );
 
     this.gameLoop = new GameLoop(this.app.ticker, this.update);
@@ -191,7 +230,9 @@ export class Game {
     this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
     this.settingsUI?.destroy();
+    this.craftUI?.destroy();
     this.inventoryUI?.destroy();
+    this.craftingSystem?.destroy();
     this.hudLayer?.remove();
     this.hudLayer = null;
     this.inputManager?.destroy();
@@ -346,6 +387,7 @@ export class Game {
   private isMenuOpen(): boolean {
     return (
       (this.inventoryUI?.isInventoryOpen() ?? false) ||
+      (this.craftUI?.isCraftOpen() ?? false) ||
       (this.settingsUI?.isSettingsOpen() ?? false)
     );
   }
@@ -358,6 +400,7 @@ export class Game {
 
   private resetGameData(): void {
     this.saveSystem?.clear();
+    this.craftingSystem?.clearAllSlots();
     this.inventoryManager?.resetToDefaults();
     this.settingsManager?.resetToDefaults();
     this.player?.setPosition(0, 0);

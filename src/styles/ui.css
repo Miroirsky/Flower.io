@@ -78,6 +78,7 @@ body.is-dragging-petal {
   flex-direction: column;
   padding: 14px 16px 12px;
   pointer-events: auto;
+  z-index: 15;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
 }
 
@@ -904,6 +905,376 @@ body.is-dragging-petal {
 }
 
 /* ==========================================================================
+   Craft Toggle Button (directly above Inventory button, orange/brown theme)
+   ========================================================================== */
+.craft-toggle-btn {
+  position: fixed;
+  left: 16px;
+  bottom: calc(
+    24px + var(--ui-toggle-btn-size, 62px) + var(--ui-toggle-btn-gap, 12px)
+  );
+  width: var(--ui-toggle-btn-size, 62px);
+  height: var(--ui-toggle-btn-size, 62px);
+  border-radius: 7px;
+  background-color: var(--ui-craft-toggle-btn-bg, #d89b5a);
+  border: 5px solid var(--ui-craft-toggle-btn-border, #a6723a);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.08s ease, filter 0.1s ease;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.2);
+}
+
+.craft-toggle-btn:hover {
+  filter: brightness(1.07);
+}
+
+.craft-toggle-btn:active,
+.craft-toggle-btn.is-active {
+  transform: scale(0.96);
+  filter: brightness(0.94);
+}
+
+/* ==========================================================================
+   Craft Modal Panel (warm orange/brown inspired by references)
+   ========================================================================== */
+.craft-panel {
+  position: fixed;
+  left: 96px;
+  top: 22px;
+  bottom: 128px;
+  width: min(var(--ui-panel-width, 530px), calc(100vw - 116px));
+  background-color: var(--ui-craft-panel-bg, #d89b5a);
+  border: 6px solid var(--ui-craft-panel-border, #a9743c);
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 10px;
+  pointer-events: auto;
+  z-index: 15;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  transition: box-shadow 0.16s ease;
+}
+
+.craft-panel[hidden] {
+  display: none;
+}
+
+.craft-panel.is-craft-success {
+  box-shadow: 0 0 0 3px #f7e46c, 0 8px 26px rgba(0, 0, 0, 0.28);
+}
+
+.craft-panel.is-craft-failure {
+  box-shadow: 0 0 0 3px #e65b5b, 0 8px 26px rgba(0, 0, 0, 0.28);
+}
+
+.craft-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  flex-shrink: 0;
+}
+
+.craft-title {
+  font-size: 32px;
+  line-height: 1.1;
+  -webkit-text-stroke: 5.5px #1e1e1e;
+  letter-spacing: 0.3px;
+}
+
+.craft-stage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 4px 16px 2px 12px;
+  flex-shrink: 0;
+}
+
+.craft-pentagon {
+  position: relative;
+  width: 236px;
+  height: 220px;
+  flex-shrink: 0;
+}
+
+.craft-slot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: var(--ui-craft-slot-size, 66px);
+  height: var(--ui-craft-slot-size, 66px);
+  border-radius: 6px;
+  border-width: 5px;
+  border-style: solid;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.08s ease;
+}
+
+.craft-slot.is-empty {
+  background-color: var(--ui-craft-slot-empty-bg, #b07b44);
+  border-color: var(--ui-craft-slot-empty-border, #946535);
+  cursor: default;
+}
+
+.craft-slot:not(.is-empty):hover {
+  filter: brightness(1.06);
+}
+
+.craft-slot:not(.is-empty):active {
+  cursor: grabbing;
+}
+
+.craft-slot.is-drop-target {
+  transform: translate(-50%, -50%) scale(1.08);
+  box-shadow: 0 0 0 3px #ffffff, 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+
+.craft-slot.is-drop-invalid {
+  box-shadow: 0 0 0 3px #ff5a5a;
+  filter: saturate(0.7);
+}
+
+.craft-slot-content {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 3px;
+  pointer-events: none;
+}
+
+.craft-card-name {
+  font-size: 11px;
+  line-height: 1.05;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.craft-card-qty {
+  top: -10px;
+  right: -8px;
+  font-size: 14px;
+  -webkit-text-stroke: 3.2px #1e1e1e;
+}
+
+.craft-action-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.craft-action-btn {
+  min-width: 118px;
+  height: 46px;
+  padding: 0 22px;
+  border-radius: 7px;
+  background-color: var(--ui-craft-btn-disabled-bg, #868686);
+  border: 4.5px solid var(--ui-craft-btn-disabled-border, #636363);
+  font-family: inherit;
+  font-size: 21px;
+  line-height: 1;
+  -webkit-text-stroke: 4px #1e1e1e;
+  cursor: not-allowed;
+  transition: transform 0.08s ease, filter 0.1s ease, background-color 0.12s ease,
+    border-color 0.12s ease;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.18);
+}
+
+.craft-action-btn.is-ready {
+  background-color: var(--ui-craft-btn-ready-bg, #f5dc52);
+  border-color: var(--ui-craft-btn-ready-border, #c4ab32);
+  cursor: pointer;
+}
+
+.craft-action-btn.is-ready:hover {
+  filter: brightness(1.06);
+}
+
+.craft-action-btn.is-ready:active {
+  transform: scale(0.95);
+  filter: brightness(0.96);
+}
+
+.craft-chance-label {
+  font-size: 14px;
+  line-height: 1.2;
+  text-align: center;
+  -webkit-text-stroke: 3.2px #1e1e1e;
+  white-space: nowrap;
+}
+
+.craft-chance-label.is-hidden {
+  visibility: hidden;
+}
+
+.craft-instructions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+  padding: 2px 6px 4px;
+  flex-shrink: 0;
+}
+
+.craft-instruction-line {
+  font-size: 13.5px;
+  line-height: 1.25;
+  -webkit-text-stroke: 3.2px #1e1e1e;
+}
+
+.craft-feedback {
+  min-height: 18px;
+  margin-top: 2px;
+  font-size: 13.5px;
+  line-height: 1.2;
+  -webkit-text-stroke: 3px #1e1e1e;
+  transition: opacity 0.16s ease;
+}
+
+.craft-feedback.is-empty {
+  opacity: 0;
+}
+
+.craft-feedback.is-success {
+  color: #e2ff9c;
+}
+
+.craft-feedback.is-failure {
+  color: #ffc2b3;
+}
+
+/* Scrollable bottom petal collection: strictly one horizontal row per rarity */
+.craft-collection {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-top: 2px;
+  padding: 6px 6px 8px 2px;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-craft-scrollbar-color, #a6723a) transparent;
+}
+
+.craft-collection::-webkit-scrollbar {
+  width: 9px;
+}
+
+.craft-collection::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.craft-collection::-webkit-scrollbar-thumb {
+  background-color: var(--ui-craft-scrollbar-color, #a6723a);
+  border-radius: 999px;
+}
+
+.craft-rarity-row {
+  margin-bottom: 10px;
+  transition: opacity 0.12s ease;
+}
+
+.craft-rarity-row:last-child {
+  margin-bottom: 2px;
+}
+
+.craft-rarity-row.is-incompatible {
+  opacity: 0.55;
+}
+
+.craft-rarity-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.craft-rarity-label {
+  font-size: 14px;
+  -webkit-text-stroke: 3.2px #1e1e1e;
+  letter-spacing: 0.2px;
+  flex-shrink: 0;
+}
+
+.craft-rarity-line {
+  flex: 1;
+  height: 3.5px;
+  border-radius: 2px;
+  background-color: var(--ui-craft-panel-border, #a9743c);
+}
+
+.craft-row-cards {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding: 10px 8px 6px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-craft-scrollbar-color, #a6723a) transparent;
+}
+
+.craft-row-cards::-webkit-scrollbar {
+  height: 6px;
+}
+
+.craft-row-cards::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.craft-row-cards::-webkit-scrollbar-thumb {
+  background-color: var(--ui-craft-scrollbar-color, #a6723a);
+  border-radius: 999px;
+}
+
+.craft-collection-card {
+  width: var(--ui-craft-card-size, 66px);
+  height: var(--ui-craft-card-size, 66px);
+  border-width: 5px;
+  padding: 4px 2px 3px;
+  flex-shrink: 0;
+}
+
+.craft-collection-card:not(.is-depleted):hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.craft-collection-card:not(.is-depleted):active {
+  cursor: grabbing;
+}
+
+.craft-collection-card.is-depleted {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.craft-empty-collection {
+  text-align: center;
+  margin-top: 22px;
+  font-size: 15px;
+  opacity: 0.92;
+}
+
+/* ==========================================================================
    Floating Drag Ghost
    ========================================================================== */
 .petal-drag-ghost {
@@ -916,11 +1287,18 @@ body.is-dragging-petal {
 }
 
 @media (max-width: 680px) {
-  .inventory-panel {
+  .inventory-panel,
+  .craft-panel {
     left: 14px;
     right: 14px;
     width: auto;
-    bottom: 112px;
+    top: 14px;
+    bottom: 96px;
+  }
+
+  .craft-stage {
+    padding: 2px 6px;
+    gap: 8px;
   }
 
   .petal-bar {
@@ -936,5 +1314,17 @@ body.is-dragging-petal {
 
   .petal-slot-name {
     font-size: 11px;
+  }
+}
+
+@media (max-height: 700px) {
+  .craft-panel {
+    top: 12px;
+    bottom: 102px;
+    padding: 8px 14px 8px;
+  }
+
+  .craft-collection {
+    min-height: 120px;
   }
 }

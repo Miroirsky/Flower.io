@@ -79,3 +79,46 @@ export function createGearIconSvg(): SVGSVGElement {
   svg.appendChild(path);
   return svg;
 }
+
+/** Creates the white 5-petal crafting icon for the craft toggle button. */
+export function createCraftIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', '38');
+  svg.setAttribute('height', '38');
+  svg.setAttribute('aria-hidden', 'true');
+
+  // Subtle connecting ring linking the 5 crafting nodes
+  const ring = document.createElementNS(SVG_NS, 'circle');
+  ring.setAttribute('cx', '32');
+  ring.setAttribute('cy', '33');
+  ring.setAttribute('r', '18');
+  ring.setAttribute('fill', 'none');
+  ring.setAttribute('stroke', 'rgba(255, 255, 255, 0.55)');
+  ring.setAttribute('stroke-width', '3.2');
+  svg.appendChild(ring);
+
+  // 5 petals arranged in a pentagon matching the 5 crafting slots
+  for (let i = 0; i < 5; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+    const cx = 32 + Math.cos(angle) * 18.5;
+    const cy = 33 + Math.sin(angle) * 18.5;
+    const node = document.createElementNS(SVG_NS, 'circle');
+    node.setAttribute('cx', cx.toFixed(2));
+    node.setAttribute('cy', cy.toFixed(2));
+    node.setAttribute('r', '6.4');
+    node.setAttribute('fill', '#ffffff');
+    svg.appendChild(node);
+  }
+
+  // Center 4-point sparkle representing the upgraded result
+  const spark = document.createElementNS(SVG_NS, 'path');
+  spark.setAttribute(
+    'd',
+    'M32 23.5 L34.6 30.4 L41.5 33 L34.6 35.6 L32 42.5 L29.4 35.6 L22.5 33 L29.4 30.4 Z',
+  );
+  spark.setAttribute('fill', '#ffffff');
+  svg.appendChild(spark);
+
+  return svg;
+}

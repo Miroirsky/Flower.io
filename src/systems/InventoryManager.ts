@@ -31,6 +31,12 @@ export interface InventoryRaritySection {
   readonly entries: readonly InventoryCardEntry[];
 }
 
+export interface PetalStackSpec {
+  readonly petalId: PetalTypeId;
+  readonly rarity: Rarity;
+  readonly count: number;
+}
+
 export type InventoryChangeListener = () => void;
 
 export class InventoryManager {
@@ -120,6 +126,85 @@ export class InventoryManager {
     this.persistAndNotify();
   }
 
+  /** Returns the number of unequipped petals in the inventory matching petalId and rarity. */
+  public getPetalCount(petalId: PetalTypeId, rarity: Rarity): number {
+    let total = 0;
+    for (const item of this.items) {
+      if (item.petalId === petalId && item.rarity === rarity) {
+        total++;
+      }
+    }
+    return total;
+  }
+
+  /**
+   * Atomically removes and adds petals in one transaction, persisting and notifying listeners once.
+   * Returns false without modifying inventory if any requested removal exceeds owned quantity.
+   */
+  public applyPetalDelta(
+    removals: readonly PetalStackSpec[],
+    additions: readonly PetalStackSpec[],
+  ): boolean {
+    const requiredRemovals = new Map<string, { petalId: PetalTypeId; rarity: Rarity; count: number }>();
+
+    for (const spec of removals) {
+      if (spec.count <= 0) {
+        continue;
+      }
+      if (!isValidPetalId(spec.petalId)) {
+        return false;
+      }
+      const key = `${spec.rarity}:${spec.petalId}`;
+      const existing = requiredRemovals.get(key);
+      if (existing) {
+        existing.count += spec.count;
+      } else {
+        requiredRemovals.set(key, {
+          petalId: spec.petalId,
+          rarity: spec.rarity,
+          count: spec.count,
+        });
+      }
+    }
+
+    // Validate all removals before mutating state
+    for (const req of requiredRemovals.values()) {
+      if (this.getPetalCount(req.petalId, req.rarity) < req.count) {
+        return false;
+      }
+    }
+
+    // Apply removals (iterate backwards to remove cleanly)
+    if (requiredRemovals.size > 0) {
+      for (let i = this.items.length - 1; i >= 0 && requiredRemovals.size > 0; i--) {
+        const item = this.items[i];
+        const key = `${item.rarity}:${item.petalId}`;
+        const req = requiredRemovals.get(key);
+        if (!req) {
+          continue;
+        }
+        this.items.splice(i, 1);
+        req.count -= 1;
+        if (req.count <= 0) {
+          requiredRemovals.delete(key);
+        }
+      }
+    }
+
+    // Apply additions
+    for (const spec of additions) {
+      if (spec.count <= 0 || !isValidPetalId(spec.petalId)) {
+        continue;
+      }
+      for (let i = 0; i < spec.count; i++) {
+        this.items.push(this.createItem(spec.petalId, spec.rarity));
+      }
+    }
+
+    this.persistAndNotify();
+    return true;
+  }
+
   /**
    * Equips an inventory item into the target petal bar slot.
    * If the target slot already holds a petal, swaps it back into the inventory.
@@ -143,6 +228,18 @@ export class InventoryManager {
 
     this.persistAndNotify();
     return true;
+  }
+
+  /**
+   * Equips an inventory item into the first available empty petal bar slot.
+   * Returns false if all equipped slots are already occupied or the item is not found.
+   */
+  public equipToFirstEmptySlot(instanceId: string): boolean {
+    const emptySlotIndex = this.equippedSlots.indexOf(null);
+    if (emptySlotIndex === -1) {
+      return false;
+    }
+    return this.equipFromInventory(instanceId, emptySlotIndex);
   }
 
   /** Moves or swaps petals between two petal bar slots. */
