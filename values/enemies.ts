@@ -6,9 +6,6 @@ export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 1;
 /** Probability (0 to 1) of spawning an enemy on each attempt. */
 export const ENEMY_SPAWN_CHANCE = 0.2;
 
-/** Enemy ID spawned by the periodic spawner. */
-export const ENEMY_DEFAULT_SPAWN_TYPE = 'baby_ant' as const;
-
 /** Min/max distance (world units) outside the visible screen edge for spawns. */
 export const ENEMY_SPAWN_MARGIN_MIN = 1.8;
 export const ENEMY_SPAWN_MARGIN_MAX = 4.5;
@@ -54,28 +51,31 @@ export const ENEMIES = {
       { petalId: 'sunflower', rarity: 'uncommon', chance: 0.05 },
     ],
   },
-  adult_ant: {
-    name: 'Adult Ant',
-    rarity: 'basic',
-    maxHp: 10,
-    radius: 0.6,
+  worker_ant: {
+    name: 'Worker Ant',
+    rarity: 'common',
+    maxHp: 25,
+    radius: 0.56,
     bodyColor: '#575757',
     outlineColor: '#3b3b3b',
-    outlineWidth: 0.14,
+    outlineWidth: 0.16,
     mandibleColor: '#242424',
-    wanderSpeedMin: 0.45,
-    wanderSpeedMax: 0.85,
-    wanderDurationMin: 1.4,
-    wanderDurationMax: 3.0,
-    idleDurationMin: 1.0,
-    idleDurationMax: 2.6,
+    abdomen: {
+      offsetFactor: 0.66,
+      radiusFactor: 0.76,
+    },
+    wanderSpeedMin: 0.5,
+    wanderSpeedMax: 0.9,
+    wanderDurationMin: 1.5,
+    wanderDurationMax: 3.2,
+    idleDurationMin: 0.9,
+    idleDurationMax: 2.2,
     lootTable: [
-      { petalId: 'sunflower', rarity: 'basic', chance: 0.45 },
-      { petalId: 'rose', rarity: 'basic', chance: 0.1 },
-      { petalId: 'sunflower', rarity: 'common', chance: 0.4 },
-      { petalId: 'rose', rarity: 'common', chance: 0.15 },
-      { petalId: 'sunflower', rarity: 'uncommon', chance: 0.07 },
-      { petalId: 'rose', rarity: 'uncommon', chance: 0.02 },
+      { petalId: 'sunflower', rarity: 'common', chance: 0.65 },
+      { petalId: 'rose', rarity: 'common', chance: 0.45 },
+      { petalId: 'sunflower', rarity: 'uncommon', chance: 0.25 },
+      { petalId: 'rose', rarity: 'uncommon', chance: 0.15 },
+      { petalId: 'sunflower', rarity: 'rare', chance: 0.04 },
     ],
   },
 } as const;

@@ -161,12 +161,16 @@ export class Enemy {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
     const r = def.radius * s;
-    const innerR = Math.max((def.radius - def.outlineWidth) * s, 1);
+    const outlinePx = def.outlineWidth * s;
+    const innerR = Math.max(r - outlinePx, 1);
+
+    // Shift main circle slightly forward when an abdomen segment is present so the silhouette balances around (0, 0)
+    const frontX = def.abdomen ? r * 0.14 : 0;
 
     // Two darker rounded mandible strokes protruding forward (+X in local space)
     const mandibleWidth = def.radius * 0.32 * s;
-    const mandibleStart = r * 0.45;
-    const mandibleEnd = r * 1.24;
+    const mandibleStart = frontX + r * 0.45;
+    const mandibleEnd = frontX + r * 1.24;
     const spreadStart = r * 0.34;
     const spreadEnd = r * 0.25;
 
@@ -186,15 +190,30 @@ export class Enemy {
         cap: 'round',
       });
 
-    // Circular body: thick dark outline + grey fill
+    // Optional rear abdomen segment drawn behind the main round body
+    if (def.abdomen) {
+      const abdomenR = r * def.abdomen.radiusFactor;
+      const abdomenInnerR = Math.max(abdomenR - outlinePx * 0.85, 1);
+      const abdomenX = frontX - r * def.abdomen.offsetFactor;
+
+      this.bodyGraphics
+        .circle(abdomenX, 0, abdomenR)
+        .fill({ color: def.outlineColor })
+        .circle(abdomenX, 0, abdomenInnerR)
+        .fill({ color: def.bodyColor });
+
+      this.hitOverlay.circle(abdomenX, 0, abdomenR).fill({ color: 0xffffff });
+    }
+
+    // Main circular body: thick dark outline + grey fill
     this.bodyGraphics
-      .circle(0, 0, r)
+      .circle(frontX, 0, r)
       .fill({ color: def.outlineColor })
-      .circle(0, 0, innerR)
+      .circle(frontX, 0, innerR)
       .fill({ color: def.bodyColor });
 
     // Brief white flash overlay when hit
-    this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
+    this.hitOverlay.circle(frontX, 0, r).fill({ color: 0xffffff });
     this.hitOverlay.visible = false;
     this.hitOverlay.alpha = 0;
 
@@ -209,7 +228,7 @@ export class Enemy {
     const barWidth = GAME_CONFIG.enemies.hpBarWidth * s;
     const barHeight = GAME_CONFIG.enemies.hpBarHeight * s;
     const barRadius = barHeight * 0.5;
-    const barTopY = (def.radius + 0.5) * s;
+    const barTopY = (def.radius + (def.abdomen ? 0.6 : 0.5)) * s;
     const barLeftX = -barWidth * 0.5;
 
     // Name label above health bar (left-aligned to bar, matching reference)

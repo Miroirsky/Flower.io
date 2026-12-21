@@ -12,6 +12,13 @@ export interface LootDropRule {
   readonly chance: number;
 }
 
+export interface EnemyAbdomenSpec {
+  /** Center distance behind the main body as a multiple of enemy radius. */
+  readonly offsetFactor: number;
+  /** Abdomen radius as a multiple of enemy radius. */
+  readonly radiusFactor: number;
+}
+
 export interface EnemyDefinition {
   readonly id: EnemyTypeId;
   readonly name: string;
@@ -23,6 +30,8 @@ export interface EnemyDefinition {
   readonly outlineColor: number;
   readonly outlineWidth: number;
   readonly mandibleColor: number;
+  /** Optional rear abdomen segment (e.g. Worker Ant two-segment silhouette). */
+  readonly abdomen?: EnemyAbdomenSpec;
   /** Wandering speed range in world units per second. */
   readonly wanderSpeedMin: number;
   readonly wanderSpeedMax: number;
@@ -41,6 +50,13 @@ export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = (
 ).reduce(
   (acc, key) => {
     const raw = ENEMIES[key];
+    const abdomen =
+      'abdomen' in raw && raw.abdomen
+        ? {
+            offsetFactor: raw.abdomen.offsetFactor,
+            radiusFactor: raw.abdomen.radiusFactor,
+          }
+        : undefined;
     acc[key] = {
       id: key,
       name: raw.name,
@@ -51,6 +67,7 @@ export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = (
       outlineColor: hexToNumber(raw.outlineColor),
       outlineWidth: raw.outlineWidth,
       mandibleColor: hexToNumber(raw.mandibleColor),
+      ...(abdomen ? { abdomen } : {}),
       wanderSpeedMin: raw.wanderSpeedMin,
       wanderSpeedMax: raw.wanderSpeedMax,
       wanderDurationMin: raw.wanderDurationMin,

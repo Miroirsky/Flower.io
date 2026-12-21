@@ -1,11 +1,16 @@
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
 /**
- * Bundles JS and CSS inline into a self-contained dist/index.html so the game works:
- * - On GitHub Pages at / (index.html) under any subpath
- * - Directly via file:// by opening dist/index.html (no ES-module CORS issues)
+ * Bundles JS and CSS inline into a self-contained index.html (both dist/index.html
+ * and root index.html) so the game works:
+ * - Directly via file:// by double-clicking index.html (no ES-module CORS issues)
+ * - On GitHub Pages at / (index.html) whether deployed from ./dist or repo root
  */
 function standaloneHtmlPlugin(): Plugin {
+  let finalHtml = '';
+
   return {
     name: 'standalone-html',
     apply: 'build',
@@ -52,18 +57,31 @@ function standaloneHtmlPlugin(): Plugin {
       html = html.replace('</body>', `  <script>\n${safeJs}\n  </script>\n</body>`);
 
       htmlAsset.source = html;
+      finalHtml = html;
+    },
+    closeBundle() {
+      if (finalHtml) {
+        // Write standalone index.html at project root for direct file:// launching & root Pages hosting
+        writeFileSync(resolve(__dirname, 'index.html'), finalHtml, 'utf8');
+      }
     },
   };
 }
 
 export default defineConfig({
+  root: resolve(__dirname, 'src'),
   base: './',
   plugins: [standaloneHtmlPlugin()],
   server: {
     port: 5173,
     open: false,
+    fs: {
+      allow: [__dirname],
+    },
   },
   build: {
+    outDir: resolve(__dirname, 'dist'),
+    emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,
     cssCodeSplit: false,

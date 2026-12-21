@@ -1,5 +1,6 @@
 import { Container } from 'pixi.js';
 import { ENEMY_DEFINITIONS, type EnemyTypeId } from '../data/enemies';
+import { selectWeightedEnemyType } from '../data/map';
 import { Enemy } from '../entities/Enemy';
 import { LootDrop } from '../entities/LootDrop';
 import type { Player } from '../entities/Player';
@@ -44,15 +45,17 @@ export class EnemySystem {
     const halfViewH = centerY / pixelsPerWorldUnit;
     const screenRadius = Math.hypot(halfViewW, halfViewH);
 
-    // 1. Periodic spawn attempts (interval & chance configured in values/enemies.ts)
+    // 1. Periodic spawn attempts using weighted random selection from values/map.ts
     this.spawnTimer += deltaTime;
-    const { spawnAttemptInterval, spawnChance, defaultSpawnType } =
-      GAME_CONFIG.enemies;
+    const { spawnAttemptInterval, spawnChance } = GAME_CONFIG.enemies;
     if (spawnAttemptInterval > 0) {
       while (this.spawnTimer >= spawnAttemptInterval) {
         this.spawnTimer -= spawnAttemptInterval;
         if (Math.random() < spawnChance) {
-          this.spawnOutsideViewport(defaultSpawnType, player, halfViewW, halfViewH);
+          const enemyTypeId = selectWeightedEnemyType();
+          if (enemyTypeId) {
+            this.spawnOutsideViewport(enemyTypeId, player, halfViewW, halfViewH);
+          }
         }
       }
     }

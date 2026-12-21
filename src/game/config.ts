@@ -1,5 +1,4 @@
 import {
-  ENEMY_DEFAULT_SPAWN_TYPE,
   ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
   ENEMY_HIT_FLASH_DURATION,
   ENEMY_HP_BAR_BG_COLOR,
@@ -72,7 +71,6 @@ import {
   VIEWPORT_REFERENCE_HEIGHT,
   VIEWPORT_REFERENCE_WIDTH,
 } from '../../values/viewport';
-import type { EnemyTypeId } from '../data/enemies';
 import type { PetalTypeId } from '../data/petals';
 import { hexToNormalizedRgb, hexToNumber } from '../utils/color';
 
@@ -136,7 +134,6 @@ export const GAME_CONFIG = {
   enemies: {
     spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL,
     spawnChance: ENEMY_SPAWN_CHANCE,
-    defaultSpawnType: ENEMY_DEFAULT_SPAWN_TYPE as EnemyTypeId,
     spawnMarginMin: ENEMY_SPAWN_MARGIN_MIN,
     spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX,
     despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
