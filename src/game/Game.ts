@@ -16,6 +16,7 @@ import { EnemySystem } from '../systems/EnemySystem';
 import { InputManager } from '../systems/InputManager';
 import { InventoryManager } from '../systems/InventoryManager';
 import { MovementSystem } from '../systems/MovementSystem';
+import { MusicSystem } from '../systems/MusicSystem';
 import { PetalSystem } from '../systems/PetalSystem';
 import { SaveSystem } from '../systems/SaveSystem';
 import { SettingsManager } from '../systems/SettingsManager';
@@ -24,6 +25,7 @@ import { CraftUI } from '../ui/CraftUI';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { MapUI } from '../ui/MapUI';
+import { MusicUI } from '../ui/MusicUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
 import { PetalTooltipUI } from '../ui/PetalTooltipUI';
 import { SettingsUI } from '../ui/SettingsUI';
@@ -59,6 +61,7 @@ export class Game {
   private movementSystem: MovementSystem | null = null;
   private saveSystem: SaveSystem | null = null;
   private settingsManager: SettingsManager | null = null;
+  private musicSystem: MusicSystem | null = null;
   private inventoryManager: InventoryManager | null = null;
   private craftingSystem: CraftingSystem | null = null;
   private petalSystem: PetalSystem | null = null;
@@ -68,6 +71,7 @@ export class Game {
   private inventoryUI: InventoryUI | null = null;
   private craftUI: CraftUI | null = null;
   private settingsUI: SettingsUI | null = null;
+  private musicUI: MusicUI | null = null;
   private mapUI: MapUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
   private petalTooltipUI: PetalTooltipUI | null = null;
@@ -141,6 +145,7 @@ export class Game {
     this.inventoryManager = new InventoryManager(this.saveSystem);
     this.craftingSystem = new CraftingSystem(this.inventoryManager);
     this.settingsManager = new SettingsManager(this.saveSystem);
+    this.musicSystem = new MusicSystem();
     this.petalSystem = new PetalSystem(this.inventoryManager);
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
@@ -165,6 +170,7 @@ export class Game {
       onOpen: () => {
         this.settingsUI?.close();
         this.craftUI?.close();
+        this.musicUI?.close();
       },
       onCardHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -189,6 +195,7 @@ export class Game {
       onOpen: () => {
         this.inventoryUI?.close();
         this.settingsUI?.close();
+        this.musicUI?.close();
       },
       onCardHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -220,9 +227,18 @@ export class Game {
       onOpen: () => {
         this.inventoryUI?.close();
         this.craftUI?.close();
+        this.musicUI?.close();
       },
       onSave: () => this.saveGameData(),
       onResetData: () => this.resetGameData(),
+    });
+
+    this.musicUI = new MusicUI(this.hudLayer, this.musicSystem, {
+      onOpen: () => {
+        this.inventoryUI?.close();
+        this.craftUI?.close();
+        this.settingsUI?.close();
+      },
     });
 
     this.mapUI = new MapUI(this.hudLayer);
@@ -289,6 +305,7 @@ export class Game {
         this.inventoryUI?.close();
         this.craftUI?.close();
         this.settingsUI?.close();
+        this.musicUI?.close();
       },
       refreshFromConfig: () => this.refreshFromConfig(),
     };
@@ -321,9 +338,11 @@ export class Game {
     this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
     this.mapUI?.destroy();
+    this.musicUI?.destroy();
     this.settingsUI?.destroy();
     this.craftUI?.destroy();
     this.inventoryUI?.destroy();
+    this.musicSystem?.destroy();
     this.craftingSystem?.destroy();
     this.hudLayer?.remove();
     this.hudLayer = null;
@@ -504,7 +523,8 @@ export class Game {
     return (
       (this.inventoryUI?.isInventoryOpen() ?? false) ||
       (this.craftUI?.isCraftOpen() ?? false) ||
-      (this.settingsUI?.isSettingsOpen() ?? false)
+      (this.settingsUI?.isSettingsOpen() ?? false) ||
+      (this.musicUI?.isMusicOpen() ?? false)
     );
   }
 

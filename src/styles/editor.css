@@ -18,11 +18,11 @@
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.24);
 }
 
-/* Admin Panel toggle button placed directly below the top-right Settings gear */
+/* Admin Panel toggle button placed below the top-right Settings & Music buttons */
 .editor-toggle-btn {
   position: fixed;
   top: calc(
-    16px + var(--ui-toggle-btn-size, 62px) + var(--ui-toggle-btn-gap, 12px)
+    16px + (var(--ui-toggle-btn-size, 62px) + var(--ui-toggle-btn-gap, 12px)) * 2
   );
   right: 16px;
   width: var(--ui-toggle-btn-size, 62px);

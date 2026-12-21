@@ -1,6 +1,14 @@
-import { writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+
+const MUSIC_FILES = ['Music0.mp3', 'Music1.mp3', 'Music2.mp3', 'Music3.mp3'] as const;
 
 const ALLOWED_VALUE_FILES = new Set([
   'rarities.ts',
@@ -148,6 +156,73 @@ function standaloneHtmlPlugin(targetFileName: 'index.html' | 'editor.html'): Plu
   };
 }
 
+/**
+ * Serves root Music*.mp3 files in Vite dev mode (with HTTP Range support for HTML5 audio)
+ * and copies them into dist/ during production builds so GitHub Pages and vite preview work.
+ */
+function musicAssetsPlugin(): Plugin {
+  const musicSet = new Set<string>(MUSIC_FILES);
+
+  return {
+    name: 'music-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = (req.url ?? '').split('?')[0];
+        const fileName = rawUrl.replace(/^\/+/, '');
+        if (!musicSet.has(fileName)) {
+          next();
+          return;
+        }
+
+        const filePath = resolve(__dirname, fileName);
+        if (!existsSync(filePath)) {
+          next();
+          return;
+        }
+
+        const stat = statSync(filePath);
+        const totalSize = stat.size;
+        const range = req.headers.range;
+
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Accept-Ranges', 'bytes');
+
+        if (range) {
+          const match = /bytes=(\d*)-(\d*)/.exec(range);
+          const start = match && match[1] ? Number.parseInt(match[1], 10) : 0;
+          const end =
+            match && match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+          if (start >= totalSize || end >= totalSize || start > end) {
+            res.statusCode = 416;
+            res.setHeader('Content-Range', `bytes */${totalSize}`);
+            res.end();
+            return;
+          }
+          res.statusCode = 206;
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+
+        res.statusCode = 200;
+        res.setHeader('Content-Length', String(totalSize));
+        createReadStream(filePath).pipe(res);
+      });
+    },
+    closeBundle() {
+      const distDir = resolve(__dirname, 'dist');
+      for (const fileName of MUSIC_FILES) {
+        const srcPath = resolve(__dirname, fileName);
+        const destPath = resolve(distDir, fileName);
+        if (existsSync(srcPath) && existsSync(distDir)) {
+          copyFileSync(srcPath, destPath);
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const isEditorBuild = mode === 'editor';
   const targetFileName: 'index.html' | 'editor.html' = isEditorBuild
@@ -157,7 +232,11 @@ export default defineConfig(({ mode }) => {
   return {
     root: resolve(__dirname, 'src'),
     base: './',
-    plugins: [editorDevSavePlugin(), standaloneHtmlPlugin(targetFileName)],
+    plugins: [
+      editorDevSavePlugin(),
+      musicAssetsPlugin(),
+      standaloneHtmlPlugin(targetFileName),
+    ],
     server: {
       port: 5173,
       open: false,

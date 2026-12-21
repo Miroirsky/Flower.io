@@ -122,3 +122,22 @@ export function createCraftIconSvg(): SVGSVGElement {
 
   return svg;
 }
+
+/** Creates a crisp white eighth-note pair icon for the music player toggle button. */
+export function createMusicIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', '36');
+  svg.setAttribute('height', '36');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute(
+    'd',
+    'M24 14v27.2c-1.5-.8-3.3-1.2-5.2-1.2-5 0-8.8 3.2-8.8 7.5S13.8 55 18.8 55s8.8-3.2 8.8-7.5V24.5l22-5.2v17.9c-1.5-.8-3.3-1.2-5.2-1.2-5 0-8.8 3.2-8.8 7.5s3.8 7.5 8.8 7.5 8.8-3.2 8.8-7.5V10.5c0-1.9-1.8-3.2-3.6-2.8L26.4 11.2c-1.4.3-2.4 1.5-2.4 2.8z',
+  );
+  path.setAttribute('fill', '#ffffff');
+
+  svg.appendChild(path);
+  return svg;
+}
