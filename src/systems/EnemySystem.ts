@@ -6,15 +6,31 @@ import {
 } from '../data/enemies';
 import {
   isCircleOnNormalTile,
+  MAP_GRID_SIZE,
+  MAP_HALF_WORLD_SIZE,
+  MAP_TILES,
+  MAP_TILE_SIZE,
   resolveCircleMapCollision,
   selectWeightedEnemyType,
+  TILE_GRASS,
+  tileToWorldCenterX,
+  tileToWorldCenterY,
+  worldToTileX,
+  worldToTileY,
 } from '../data/map';
 import { Enemy } from '../entities/Enemy';
 import { LootDrop } from '../entities/LootDrop';
 import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
-import { distance } from '../utils/math';
+import { clamp, distance } from '../utils/math';
 import type { InventoryManager } from './InventoryManager';
+
+/** Maximum distance (in tiles) an enemy is allowed to wander from its home tile. */
+const MAX_HOME_TILE_DISTANCE_TILES = 3;
+const MAX_HOME_TILE_DISTANCE_WORLD = MAX_HOME_TILE_DISTANCE_TILES * MAP_TILE_SIZE;
+/** Extra margin (world units) beyond the viewport for attaching/detaching enemy PixiJS views. */
+const VIEW_ATTACH_MARGIN_WORLD = 4;
+const VIEW_DETACH_MARGIN_WORLD = 8;
 
 export class EnemySystem {
   public readonly enemyLayer: Container;
@@ -22,6 +38,10 @@ export class EnemySystem {
 
   private readonly inventory: InventoryManager;
   private readonly enemies: Enemy[] = [];
+  /** One assigned enemy slot per tile in the 64x64 map (row-major: ty * MAP_GRID_SIZE + tx). */
+  private readonly tileEnemies: (Enemy | null)[] = new Array<Enemy | null>(
+    MAP_GRID_SIZE * MAP_GRID_SIZE,
+  ).fill(null);
   private readonly lootDrops: LootDrop[] = [];
   private nextEnemyId = 1;
   private spawnTimer = 0;
@@ -53,25 +73,18 @@ export class EnemySystem {
     const halfViewH = centerY / pixelsPerWorldUnit;
     const screenRadius = Math.hypot(halfViewW, halfViewH);
 
-    // 1. Periodic spawn attempts using weighted random selection from values/map.ts
+    // 1. Periodic spawn attempts applied independently to every spawnable grass tile
     this.spawnTimer += deltaTime;
     const { spawnAttemptInterval, spawnChance } = GAME_CONFIG.enemies;
     if (spawnAttemptInterval > 0) {
+      const players: readonly Player[] = [player];
       while (this.spawnTimer >= spawnAttemptInterval) {
         this.spawnTimer -= spawnAttemptInterval;
-        if (Math.random() < spawnChance) {
-          const enemyTypeId = selectWeightedEnemyType();
-          if (enemyTypeId) {
-            this.spawnOutsideViewport(enemyTypeId, player, halfViewW, halfViewH);
-          }
-        }
+        this.runPerTileSpawnPass(players, halfViewW, halfViewH, spawnChance);
       }
     }
 
-    // 2. Update & despawn enemies
-    const enemyDespawnDist =
-      screenRadius + GAME_CONFIG.enemies.despawnBufferBeyondScreen;
-
+    // 2. Update all active enemies, enforce 3-tile home leash, and lazily sync visible views
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (!enemy.isAlive()) {
@@ -83,25 +96,41 @@ export class EnemySystem {
       if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
         enemy.bounceHeading();
       }
-
-      const distFromPlayer = distance(
-        player.position.x,
-        player.position.y,
-        enemy.position.x,
-        enemy.position.y,
-      );
-      if (distFromPlayer > enemyDespawnDist) {
-        this.removeEnemyAt(i);
-        continue;
+      if (enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
+        resolveCircleMapCollision(enemy.position, enemy.radius);
       }
 
-      enemy.syncVisuals(
-        player.position.x,
-        player.position.y,
-        centerX,
-        centerY,
-        pixelsPerWorldUnit,
-      );
+      const dx = Math.abs(enemy.position.x - player.position.x);
+      const dy = Math.abs(enemy.position.y - player.position.y);
+      const attachX = halfViewW + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
+      const attachY = halfViewH + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
+
+      if (dx <= attachX && dy <= attachY) {
+        if (!enemy.hasView()) {
+          this.enemyLayer.addChild(enemy.view);
+        }
+        enemy.syncVisuals(
+          player.position.x,
+          player.position.y,
+          centerX,
+          centerY,
+          pixelsPerWorldUnit,
+        );
+      } else if (enemy.hasView()) {
+        const detachX = halfViewW + enemy.radius + VIEW_DETACH_MARGIN_WORLD;
+        const detachY = halfViewH + enemy.radius + VIEW_DETACH_MARGIN_WORLD;
+        if (dx > detachX || dy > detachY) {
+          enemy.releaseView();
+        } else {
+          enemy.syncVisuals(
+            player.position.x,
+            player.position.y,
+            centerX,
+            centerY,
+            pixelsPerWorldUnit,
+          );
+        }
+      }
     }
 
     // 3. Update, collect, & despawn loot drops
@@ -180,13 +209,24 @@ export class EnemySystem {
   }
 
   /** Spawns an enemy of the given type at an explicit world position (useful for extensibility/testing). */
-  public spawnEnemyAt(typeId: EnemyTypeId, worldX: number, worldY: number): Enemy | null {
+  public spawnEnemyAt(
+    typeId: EnemyTypeId,
+    worldX: number,
+    worldY: number,
+    homeTileX?: number,
+    homeTileY?: number,
+  ): Enemy | null {
     if (!ENEMY_DEFINITIONS[typeId]) {
       return null;
     }
-    const enemy = new Enemy(this.nextEnemyId++, typeId, worldX, worldY);
+    const tx = clamp(homeTileX ?? worldToTileX(worldX), 0, MAP_GRID_SIZE - 1);
+    const ty = clamp(homeTileY ?? worldToTileY(worldY), 0, MAP_GRID_SIZE - 1);
+    const enemy = new Enemy(this.nextEnemyId++, typeId, worldX, worldY, tx, ty);
     this.enemies.push(enemy);
-    this.enemyLayer.addChild(enemy.view);
+    const tileIdx = enemy.homeTileIndex;
+    if (this.tileEnemies[tileIdx] === null) {
+      this.tileEnemies[tileIdx] = enemy;
+    }
     return enemy;
   }
 
@@ -223,6 +263,7 @@ export class EnemySystem {
       enemy.destroy();
     }
     this.enemies.length = 0;
+    this.tileEnemies.fill(null);
 
     for (const drop of this.lootDrops) {
       drop.destroy();
@@ -233,46 +274,99 @@ export class EnemySystem {
     this.lootLayer.destroy({ children: true });
   }
 
-  private spawnOutsideViewport(
-    typeId: EnemyTypeId,
-    player: Player,
+  /**
+   * Evaluates every spawnable grass tile independently:
+   * - Only one enemy may be assigned per tile.
+   * - Tile must not be visible to any player.
+   * - Applies the existing spawnChance and weighted enemy type selection per tile.
+   */
+  private runPerTileSpawnPass(
+    players: readonly Player[],
     halfViewW: number,
     halfViewH: number,
+    spawnChance: number,
   ): void {
-    const { spawnMarginMin, spawnMarginMax } = GAME_CONFIG.enemies;
-    const def = ENEMY_DEFINITIONS[typeId];
+    if (spawnChance <= 0) {
+      return;
+    }
 
-    // Mobs only spawn on normal grass tiles (never on rock, bush, or outside the 640x640 map)
-    const maxAttempts = 24;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const theta = Math.random() * Math.PI * 2;
-      const cos = Math.cos(theta);
-      const sin = Math.sin(theta);
+    // Precompute visible tile bounds for each player
+    const visibleBounds = players.map((p) => ({
+      minTx: worldToTileX(p.position.x - halfViewW),
+      maxTx: worldToTileX(p.position.x + halfViewW),
+      minTy: worldToTileY(p.position.y - halfViewH),
+      maxTy: worldToTileY(p.position.y + halfViewH),
+    }));
 
-      // Distance from viewport center to the screen rectangle border along angle theta
-      const distToVerticalEdge =
-        Math.abs(cos) > 1e-4 ? halfViewW / Math.abs(cos) : Number.POSITIVE_INFINITY;
-      const distToHorizontalEdge =
-        Math.abs(sin) > 1e-4 ? halfViewH / Math.abs(sin) : Number.POSITIVE_INFINITY;
-      const edgeDistance = Math.min(distToVerticalEdge, distToHorizontalEdge);
+    for (let ty = 0; ty < MAP_GRID_SIZE; ty++) {
+      const rowOffset = ty * MAP_GRID_SIZE;
+      for (let tx = 0; tx < MAP_GRID_SIZE; tx++) {
+        const tileIdx = rowOffset + tx;
+        if (MAP_TILES[tileIdx] !== TILE_GRASS || this.tileEnemies[tileIdx] !== null) {
+          continue;
+        }
 
-      const margin =
-        spawnMarginMin + Math.random() * (spawnMarginMax - spawnMarginMin);
-      const spawnDist = edgeDistance + def.radius + margin;
+        // Skip tiles currently visible to any player
+        let visibleToAnyPlayer = false;
+        for (let p = 0; p < visibleBounds.length; p++) {
+          const b = visibleBounds[p];
+          if (tx >= b.minTx && tx <= b.maxTx && ty >= b.minTy && ty <= b.maxTy) {
+            visibleToAnyPlayer = true;
+            break;
+          }
+        }
+        if (visibleToAnyPlayer) {
+          continue;
+        }
 
-      const worldX = player.position.x + cos * spawnDist;
-      const worldY = player.position.y + sin * spawnDist;
+        if (Math.random() >= spawnChance) {
+          continue;
+        }
 
-      if (isCircleOnNormalTile(worldX, worldY, def.radius)) {
-        this.spawnEnemyAt(typeId, worldX, worldY);
-        return;
+        const enemyTypeId = selectWeightedEnemyType();
+        if (!enemyTypeId) {
+          continue;
+        }
+
+        this.spawnEnemyOnTile(enemyTypeId, tx, ty);
       }
     }
   }
 
+  private spawnEnemyOnTile(typeId: EnemyTypeId, tx: number, ty: number): void {
+    const def = ENEMY_DEFINITIONS[typeId];
+    if (!def) {
+      return;
+    }
+
+    const tileMinX = tx * MAP_TILE_SIZE - MAP_HALF_WORLD_SIZE;
+    const tileMinY = ty * MAP_TILE_SIZE - MAP_HALF_WORLD_SIZE;
+    const margin = Math.min(def.radius, MAP_TILE_SIZE * 0.45);
+    const span = Math.max(0, MAP_TILE_SIZE - margin * 2);
+
+    const candidateX = tileMinX + margin + Math.random() * span;
+    const candidateY = tileMinY + margin + Math.random() * span;
+
+    let spawnX = candidateX;
+    let spawnY = candidateY;
+    if (!isCircleOnNormalTile(spawnX, spawnY, def.radius)) {
+      spawnX = tileToWorldCenterX(tx);
+      spawnY = tileToWorldCenterY(ty);
+      if (!isCircleOnNormalTile(spawnX, spawnY, def.radius)) {
+        return;
+      }
+    }
+
+    const enemy = new Enemy(this.nextEnemyId++, typeId, spawnX, spawnY, tx, ty);
+    this.enemies.push(enemy);
+    this.tileEnemies[ty * MAP_GRID_SIZE + tx] = enemy;
+  }
+
   private removeEnemyAt(index: number): void {
     const [enemy] = this.enemies.splice(index, 1);
-    this.enemyLayer.removeChild(enemy.view);
+    if (this.tileEnemies[enemy.homeTileIndex] === enemy) {
+      this.tileEnemies[enemy.homeTileIndex] = null;
+    }
     enemy.destroy();
   }
 

@@ -1,5 +1,12 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { ENEMY_DEFINITIONS, type EnemyDefinition, type EnemyTypeId } from '../data/enemies';
+import {
+  MAP_GRID_SIZE,
+  tileToWorldCenterX,
+  tileToWorldCenterY,
+  worldToTileX,
+  worldToTileY,
+} from '../data/map';
 import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import { clamp, type Vec2 } from '../utils/math';
@@ -20,16 +27,21 @@ function normalizeAngleDelta(delta: number): number {
 export class Enemy {
   public readonly id: number;
   public definition: EnemyDefinition;
-  public readonly view: Container;
   public readonly position: Vec2;
+  public readonly homeTileX: number;
+  public readonly homeTileY: number;
+  public readonly homeTileIndex: number;
+  public readonly homeWorldX: number;
+  public readonly homeWorldY: number;
   public radius: number;
 
   private readonly typeId: EnemyTypeId;
-  private readonly bodyContainer: Container;
-  private readonly bodyGraphics: Graphics;
-  private readonly hitOverlay: Graphics;
-  private readonly hudContainer: Container;
-  private readonly hpBarFill: Graphics;
+  private viewInstance: Container | null = null;
+  private bodyContainer: Container | null = null;
+  private bodyGraphics: Graphics | null = null;
+  private hitOverlay: Graphics | null = null;
+  private hudContainer: Container | null = null;
+  private hpBarFill: Graphics | null = null;
 
   private hp: number;
   private alive = true;
@@ -40,19 +52,71 @@ export class Enemy {
   private stateTimer = 0;
   private hitFlashTimer = 0;
 
-  constructor(id: number, typeId: EnemyTypeId, startX: number, startY: number) {
+  constructor(
+    id: number,
+    typeId: EnemyTypeId,
+    startX: number,
+    startY: number,
+    homeTileX?: number,
+    homeTileY?: number,
+  ) {
     this.id = id;
     this.typeId = typeId;
     this.definition = ENEMY_DEFINITIONS[typeId];
     this.position = { x: startX, y: startY };
+    this.homeTileX = clamp(
+      homeTileX ?? worldToTileX(startX),
+      0,
+      MAP_GRID_SIZE - 1,
+    );
+    this.homeTileY = clamp(
+      homeTileY ?? worldToTileY(startY),
+      0,
+      MAP_GRID_SIZE - 1,
+    );
+    this.homeTileIndex = this.homeTileY * MAP_GRID_SIZE + this.homeTileX;
+    this.homeWorldX = tileToWorldCenterX(this.homeTileX);
+    this.homeWorldY = tileToWorldCenterY(this.homeTileY);
     this.radius = this.definition.radius;
     this.hp = this.definition.maxHp;
 
     this.facingAngle = Math.random() * Math.PI * 2;
     this.targetAngle = this.facingAngle;
     this.enterNextWanderState();
+  }
 
-    this.view = new Container();
+  /** Lazily creates and returns the PixiJS view container for this enemy. */
+  public get view(): Container {
+    if (!this.viewInstance) {
+      this.createView();
+    }
+    return this.viewInstance!;
+  }
+
+  public hasView(): boolean {
+    return this.viewInstance !== null;
+  }
+
+  /** Detaches and destroys PixiJS graphics/text while keeping the enemy simulation alive off-screen. */
+  public releaseView(): void {
+    if (!this.viewInstance) {
+      return;
+    }
+    if (this.viewInstance.parent) {
+      this.viewInstance.parent.removeChild(this.viewInstance);
+    }
+    this.viewInstance.destroy({ children: true });
+    this.viewInstance = null;
+    this.bodyContainer = null;
+    this.bodyGraphics = null;
+    this.hitOverlay = null;
+    this.hudContainer = null;
+    this.hpBarFill = null;
+  }
+
+  private createView(): void {
+    const view = new Container();
+    this.viewInstance = view;
     this.bodyContainer = new Container();
     this.bodyGraphics = new Graphics();
     this.hitOverlay = new Graphics();
@@ -63,8 +127,8 @@ export class Enemy {
     this.buildHudVisuals();
 
     this.bodyContainer.rotation = this.facingAngle;
-    this.view.addChild(this.bodyContainer, this.hudContainer);
-    this.view.visible = false;
+    view.addChild(this.bodyContainer, this.hudContainer);
+    view.visible = false;
   }
 
   public isAlive(): boolean {
@@ -114,15 +178,41 @@ export class Enemy {
       this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
     }
 
-    this.bodyContainer.rotation = this.facingAngle;
+    if (this.bodyContainer) {
+      this.bodyContainer.rotation = this.facingAngle;
+    }
 
     if (this.hitFlashTimer > 0) {
       const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - deltaTime);
-      this.hitOverlay.alpha =
-        flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
-      this.hitOverlay.visible = this.hitFlashTimer > 0;
+      if (this.hitOverlay) {
+        this.hitOverlay.alpha =
+          flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
+        this.hitOverlay.visible = this.hitFlashTimer > 0;
+      }
     }
+  }
+
+  /**
+   * Ensures this enemy cannot move farther than `maxDistanceWorldUnits` from its home tile center.
+   * When clamped, steers its wander heading back toward its home tile.
+   */
+  public clampToHomeTile(maxDistanceWorldUnits: number): boolean {
+    const dx = this.position.x - this.homeWorldX;
+    const dy = this.position.y - this.homeWorldY;
+    const distSq = dx * dx + dy * dy;
+    if (distSq <= maxDistanceWorldUnits * maxDistanceWorldUnits) {
+      return false;
+    }
+
+    const dist = Math.sqrt(distSq);
+    const scale = maxDistanceWorldUnits / dist;
+    this.position.x = this.homeWorldX + dx * scale;
+    this.position.y = this.homeWorldY + dy * scale;
+
+    const angleToHome = Math.atan2(-dy, -dx);
+    this.targetAngle = angleToHome + randomRange(-0.6, 0.6);
+    return true;
   }
 
   public syncVisuals(
@@ -135,9 +225,13 @@ export class Enemy {
     const screenX = centerX + (this.position.x - cameraX) * pixelsPerWorldUnit;
     const screenY = centerY + (this.position.y - cameraY) * pixelsPerWorldUnit;
 
-    this.view.visible = this.alive;
-    this.view.position.set(screenX, screenY);
-    this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
+    const view = this.view;
+    view.visible = this.alive;
+    view.position.set(screenX, screenY);
+    view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
+    if (this.bodyContainer) {
+      this.bodyContainer.rotation = this.facingAngle;
+    }
   }
 
   /** Gently reverses/deflects wander heading after bumping into a rock wall or map border. */
@@ -146,7 +240,7 @@ export class Enemy {
   }
 
   public destroy(): void {
-    this.view.destroy({ children: true });
+    this.releaseView();
   }
 
   /** Rebuilds enemy visuals, HUD, radius, and HP ratio from live ENEMY_DEFINITIONS. */
@@ -161,18 +255,25 @@ export class Enemy {
     this.radius = nextDef.radius;
     this.hp = Math.max(0.01, Math.min(nextDef.maxHp, hpRatio * nextDef.maxHp));
 
-    this.bodyGraphics.clear();
-    this.hitOverlay.clear();
-    this.bodyContainer.removeChildren();
-    this.buildBodyVisuals();
+    if (
+      this.bodyGraphics &&
+      this.hitOverlay &&
+      this.bodyContainer &&
+      this.hudContainer
+    ) {
+      this.bodyGraphics.clear();
+      this.hitOverlay.clear();
+      this.bodyContainer.removeChildren();
+      this.buildBodyVisuals();
 
-    for (const child of [...this.hudContainer.children]) {
-      this.hudContainer.removeChild(child);
-      if (child !== this.hpBarFill) {
-        child.destroy({ children: true });
+      for (const child of [...this.hudContainer.children]) {
+        this.hudContainer.removeChild(child);
+        if (child !== this.hpBarFill) {
+          child.destroy({ children: true });
+        }
       }
+      this.buildHudVisuals();
     }
-    this.buildHudVisuals();
     return true;
   }
 
@@ -192,6 +293,9 @@ export class Enemy {
   }
 
   private buildBodyVisuals(): void {
+    if (!this.bodyGraphics || !this.hitOverlay || !this.bodyContainer) {
+      return;
+    }
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
     const r = def.radius * s;
@@ -255,6 +359,9 @@ export class Enemy {
   }
 
   private buildHudVisuals(): void {
+    if (!this.hudContainer || !this.hpBarFill) {
+      return;
+    }
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
     const rarityMeta = RARITY_META[def.rarity] ?? {
@@ -312,6 +419,9 @@ export class Enemy {
   }
 
   private redrawHealthFill(): void {
+    if (!this.hpBarFill) {
+      return;
+    }
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const cfg = GAME_CONFIG.enemies;
     const border = cfg.hpBarBorder * s;
