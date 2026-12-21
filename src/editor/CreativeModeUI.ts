@@ -23,10 +23,12 @@ import {
 } from './editorHelpers';
 import { ExportModal } from './ExportModal';
 import { LivePreviewCanvas } from './LivePreviewCanvas';
+import { MapEditorWidget } from './MapEditorWidget';
 import { RewardTablePreview } from './RewardTablePreview';
 
 type EditorTabId =
   | 'admin'
+  | 'map'
   | 'spawning'
   | 'enemies'
   | 'petals'
@@ -35,6 +37,7 @@ type EditorTabId =
 
 const EDITOR_TABS: readonly { id: EditorTabId; label: string }[] = [
   { id: 'admin', label: 'Admin' },
+  { id: 'map', label: 'Map' },
   { id: 'spawning', label: 'Spawning' },
   { id: 'enemies', label: 'Enemies' },
   { id: 'petals', label: 'Petals' },
@@ -53,6 +56,7 @@ export class CreativeModeUI {
   private readonly closeButton: HTMLButtonElement;
   private readonly draftPill: HTMLSpanElement;
   private readonly tabButtons = new Map<EditorTabId, HTMLButtonElement>();
+  private readonly previewStrip: HTMLDivElement;
   private readonly previewHost: HTMLDivElement;
   private readonly previewCaption: HTMLDivElement;
   private readonly previewExtra: HTMLDivElement;
@@ -66,6 +70,7 @@ export class CreativeModeUI {
 
   private readonly livePreview: LivePreviewCanvas;
   private readonly exportModal: ExportModal;
+  private mapEditorWidget: MapEditorWidget | null = null;
   private readonly overviewDropPreviews: RewardTablePreview[] = [];
   private readonly tableDropPreviews: RewardTablePreview[] = [];
 
@@ -154,9 +159,9 @@ export class CreativeModeUI {
       tabBar.appendChild(btn);
     }
 
-    // Compact live preview banner shared across all tabs (actual PixiJS in-game rendering!)
-    const previewStrip = document.createElement('div');
-    previewStrip.className = 'editor-preview-strip';
+    // Compact live preview banner shared across non-map tabs (actual PixiJS in-game rendering!)
+    this.previewStrip = document.createElement('div');
+    this.previewStrip.className = 'editor-preview-strip';
 
     this.livePreview = new LivePreviewCanvas(216, 134);
     this.previewHost = document.createElement('div');
@@ -173,7 +178,7 @@ export class CreativeModeUI {
     this.previewExtra.className = 'editor-preview-extra';
 
     previewMeta.append(this.previewCaption, this.previewExtra);
-    previewStrip.append(this.previewHost, previewMeta);
+    this.previewStrip.append(this.previewHost, previewMeta);
 
     // Main scrollable body for active category controls
     this.contentArea = document.createElement('div');
@@ -226,7 +231,7 @@ export class CreativeModeUI {
     );
     footer.append(this.hostingNote, this.feedbackEl, footerActions);
 
-    this.panel.append(header, tabBar, previewStrip, this.contentArea, footer);
+    this.panel.append(header, tabBar, this.previewStrip, this.contentArea, footer);
     this.ctx.hudLayer.append(this.modeBadge, this.toggleButton, this.panel);
 
     this.exportModal = new ExportModal(this.ctx.hudLayer, () => {
@@ -245,6 +250,7 @@ export class CreativeModeUI {
       this.syncDraftStatus();
       this.updateLivePreview();
       this.syncActiveDropPreviews();
+      this.mapEditorWidget?.syncFromLiveMap();
     });
 
     void detectSaveCapabilities().then((caps) => {
@@ -287,6 +293,8 @@ export class CreativeModeUI {
       this.feedbackTimer = null;
     }
     this.unsubscribeConfig();
+    this.mapEditorWidget?.destroy();
+    this.mapEditorWidget = null;
     this.clearOverviewDropPreviews();
     this.clearTableDropPreviews();
     this.livePreview.destroy();
@@ -341,6 +349,7 @@ export class CreativeModeUI {
       btn.classList.toggle('is-active', selected);
       btn.setAttribute('aria-selected', String(selected));
     }
+    this.previewStrip.hidden = tabId === 'map';
     this.renderActiveTab();
     this.updateLivePreview();
   }
@@ -551,12 +560,17 @@ export class CreativeModeUI {
   private renderActiveTab(): void {
     const scrollTop = this.contentArea.scrollTop;
     this.clearTableDropPreviews();
+    this.mapEditorWidget?.destroy();
+    this.mapEditorWidget = null;
     this.contentArea.replaceChildren();
     const draft = configStore.getDraftSnapshot();
 
     switch (this.activeTab) {
       case 'admin':
         this.renderAdminTab(draft);
+        break;
+      case 'map':
+        this.renderMapTab();
         break;
       case 'spawning':
         this.renderSpawningTab(draft);
@@ -576,6 +590,18 @@ export class CreativeModeUI {
     }
 
     this.contentArea.scrollTop = scrollTop;
+  }
+
+  // =========================================================================
+  // MAP PAINTER TAB (64x64 pixel canvas -> 640x640 world units)
+  // =========================================================================
+  private renderMapTab(): void {
+    const card = document.createElement('div');
+    card.className = 'editor-card';
+    card.appendChild(createSectionTitle('Map Painter (64×64)'));
+    this.mapEditorWidget = new MapEditorWidget(this.ctx.player);
+    card.appendChild(this.mapEditorWidget.element);
+    this.contentArea.appendChild(card);
   }
 
   // =========================================================================

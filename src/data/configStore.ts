@@ -6,7 +6,7 @@ import {
   ENEMY_SPAWN_MARGIN_MAX,
   ENEMY_SPAWN_MARGIN_MIN,
 } from '../../values/enemies';
-import { MAP_ENEMY_SPAWN_WEIGHTS } from '../../values/map';
+import { MAP_ENEMY_SPAWN_WEIGHTS, MAP_TILES_DATA } from '../../values/map';
 import { PETALS } from '../../values/petals';
 import {
   DEFAULT_PETAL_RARITY as DEFAULT_RARITY_VALUE,
@@ -23,7 +23,11 @@ import {
   type EditableLootRewardOption,
   type EditableLootRewardTable,
 } from './enemies';
-import { applyMapWeightsConfig } from './map';
+import {
+  applyMapTilesConfig,
+  applyMapWeightsConfig,
+  sanitizeMapTilesRows,
+} from './map';
 import { applyPetalsConfig, type EditablePetalConfig } from './petals';
 import {
   applyRaritiesConfig,
@@ -46,6 +50,9 @@ export interface GameConfigSnapshot {
   enemies: Record<string, EditableEnemyConfig>;
   spawning: EditableEnemySpawnConfig & {
     weights: Record<string, number>;
+  };
+  map: {
+    tiles: string[];
   };
 }
 
@@ -176,6 +183,9 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
       spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX,
       despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
       weights,
+    },
+    map: {
+      tiles: sanitizeMapTilesRows(MAP_TILES_DATA),
     },
   };
 }
@@ -448,6 +458,13 @@ export function sanitizeConfigSnapshot(
     toFiniteNumber(rawSpawning?.spawnMarginMax, base.spawning.spawnMarginMax, 0, 80),
   );
 
+  // 5. Map tiles (64x64)
+  const rawMap = isPlainObject(raw.map) ? raw.map : null;
+  const mapTiles =
+    rawMap && Array.isArray(rawMap.tiles)
+      ? sanitizeMapTilesRows(rawMap.tiles)
+      : sanitizeMapTilesRows(base.map.tiles);
+
   return {
     version: 1,
     rarities: {
@@ -479,6 +496,9 @@ export function sanitizeConfigSnapshot(
         200,
       ),
       weights,
+    },
+    map: {
+      tiles: mapTiles,
     },
   };
 }
@@ -523,6 +543,7 @@ function applySnapshotToGameRegistries(snapshot: GameConfigSnapshot): void {
   applyEnemiesConfig(snapshot.enemies);
   applyMapWeightsConfig(snapshot.spawning.weights);
   applyEnemySpawnConfig(snapshot.spawning);
+  applyMapTilesConfig(snapshot.map.tiles);
 }
 
 class ConfigStore {

@@ -15,6 +15,7 @@ import {
   STARTING_EQUIPPED_PETALS,
   STARTING_INVENTORY_PETALS,
 } from '../../values/petals';
+import { MAP_GRID_SIZE, MAP_TILE_SIZE } from '../../values/map';
 import type { GameConfigSnapshot } from '../data/configStore';
 
 export type ValueConfigFileName =
@@ -227,9 +228,13 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
 
 export function generateMapTs(snapshot: GameConfigSnapshot): string {
   const lines: string[] = [
-    '// Map enemy spawn weights for weighted random enemy selection.',
+    '// Map dimensions, terrain layout (64x64 tiles, each 10x10 world units = 640x640 world units),',
+    '// and enemy spawn weights for weighted random enemy selection.',
     '// Spawn probability for each enemy = weight / (sum of all positive weights).',
     '// Set a weight to 0 to keep an enemy defined without spawning it.',
+    '',
+    `export const MAP_GRID_SIZE = ${MAP_GRID_SIZE};`,
+    `export const MAP_TILE_SIZE = ${MAP_TILE_SIZE};`,
     '',
     'export const MAP_ENEMY_SPAWN_WEIGHTS = {',
   ];
@@ -240,6 +245,21 @@ export function generateMapTs(snapshot: GameConfigSnapshot): string {
   }
 
   lines.push('} as const;', '');
+  lines.push(
+    '/**',
+    ' * 64x64 map layout encoded as 64 rows of 64 characters:',
+    " *   '.' = Normal grass (walkable, mobs spawn here)",
+    " *   'R' = Rock (solid obstacle with collisions)",
+    " *   'B' = Bush (walkable by player with dirt underneath; mobs do not spawn here)",
+    ' */',
+    'export const MAP_TILES_DATA: readonly string[] = [',
+  );
+
+  for (const row of snapshot.map.tiles) {
+    lines.push(`  '${escapeSingleQuotes(row)}',`);
+  }
+
+  lines.push('];', '');
   return lines.join('\n');
 }
 

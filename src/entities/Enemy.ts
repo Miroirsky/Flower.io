@@ -140,6 +140,11 @@ export class Enemy {
     this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
   }
 
+  /** Gently reverses/deflects wander heading after bumping into a rock wall or map border. */
+  public bounceHeading(): void {
+    this.targetAngle = this.facingAngle + Math.PI + randomRange(-0.9, 0.9);
+  }
+
   public destroy(): void {
     this.view.destroy({ children: true });
   }

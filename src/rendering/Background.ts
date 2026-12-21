@@ -1,13 +1,20 @@
 import { Mesh, MeshGeometry, Shader } from 'pixi.js';
+import { MAP_GRID_SIZE, MAP_HALF_WORLD_SIZE, MAP_TILE_SIZE } from '../data/map';
 import { GAME_CONFIG } from '../game/config';
-import vertexShader from './shaders/background.vert?raw';
+import type { MapTileTexture } from './MapTileTexture';
 import fragmentShader from './shaders/background.frag?raw';
+import vertexShader from './shaders/background.vert?raw';
 
 export class Background {
   public readonly view: Mesh<MeshGeometry, Shader>;
   private readonly shader: Shader;
 
-  constructor(width: number, height: number, pixelsPerWorldUnit: number) {
+  constructor(
+    width: number,
+    height: number,
+    pixelsPerWorldUnit: number,
+    mapTileTexture: MapTileTexture,
+  ) {
     const geometry = new MeshGeometry({
       positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
       uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
@@ -20,6 +27,7 @@ export class Background {
         fragment: fragmentShader,
       },
       resources: {
+        uMapTexture: mapTileTexture.source,
         backgroundUniforms: {
           uViewportSize: {
             value: new Float32Array([width, height]),
@@ -31,6 +39,18 @@ export class Background {
           },
           uPixelsPerWorldUnit: {
             value: pixelsPerWorldUnit,
+            type: 'f32',
+          },
+          uMapGridSize: {
+            value: MAP_GRID_SIZE,
+            type: 'f32',
+          },
+          uMapTileSize: {
+            value: MAP_TILE_SIZE,
+            type: 'f32',
+          },
+          uMapHalfSize: {
+            value: MAP_HALF_WORLD_SIZE,
             type: 'f32',
           },
           uBaseColor: {

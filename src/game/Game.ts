@@ -1,8 +1,14 @@
 import { Application } from 'pixi.js';
 import { configStore } from '../data/configStore';
+import {
+  isCircleOverlappingBush,
+  resolveCircleMapCollision,
+} from '../data/map';
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
+import { MapOverlay } from '../rendering/MapOverlay';
+import { MapTileTexture } from '../rendering/MapTileTexture';
 import { preloadRarityStarTexture } from '../rendering/rarityStar';
 import { CombatSystem } from '../systems/CombatSystem';
 import { CraftingSystem } from '../systems/CraftingSystem';
@@ -43,7 +49,9 @@ export class Game {
   private readonly app: Application;
   private readonly options: GameOptions;
 
+  private mapTileTexture: MapTileTexture | null = null;
   private background: Background | null = null;
+  private mapOverlay: MapOverlay | null = null;
   private directionArrow: DirectionArrow | null = null;
   private player: Player | null = null;
   private inputManager: InputManager | null = null;
@@ -104,13 +112,22 @@ export class Game {
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
 
+    this.mapTileTexture = new MapTileTexture();
     this.background = new Background(
       this.viewportWidth,
       this.viewportHeight,
       this.pixelsPerWorldUnit,
+      this.mapTileTexture,
+    );
+    this.mapOverlay = new MapOverlay(
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+      this.mapTileTexture,
     );
     this.directionArrow = new DirectionArrow();
     this.player = new Player(0, 0);
+    resolveCircleMapCollision(this.player.position, this.player.radius);
     this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
 
     this.inputManager = new InputManager(this.app.canvas, {
@@ -126,13 +143,14 @@ export class Game {
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
 
-    // Scene depth order: background -> loot -> enemies -> arrow -> petals -> player
+    // Scene depth order: background -> loot -> enemies -> arrow -> petals -> player -> bush canopy overlay
     this.app.stage.addChild(this.background.view);
     this.app.stage.addChild(this.enemySystem.lootLayer);
     this.app.stage.addChild(this.enemySystem.enemyLayer);
     this.app.stage.addChild(this.directionArrow.view);
     this.app.stage.addChild(this.petalSystem.view);
     this.app.stage.addChild(this.player.view);
+    this.app.stage.addChild(this.mapOverlay.view);
 
     // Mount HUD & Inventory UI layer
     this.hudLayer = document.createElement('div');
@@ -274,6 +292,10 @@ export class Game {
 
   /** Refreshes all live entities and UI views after configStore updates. */
   public refreshFromConfig(): void {
+    this.mapTileTexture?.syncIfNeeded();
+    if (this.player) {
+      resolveCircleMapCollision(this.player.position, this.player.radius);
+    }
     this.inventoryManager?.sanitizeAgainstLiveDefinitions();
     this.petalSystem?.refreshVisuals();
     this.enemySystem?.refreshVisuals();
@@ -304,7 +326,9 @@ export class Game {
     this.petalSystem?.destroy();
     this.player?.destroy();
     this.directionArrow?.destroy();
+    this.mapOverlay?.destroy();
     this.background?.destroy();
+    this.mapTileTexture?.destroy();
     this.app.destroy(true, { children: true });
   }
 
@@ -355,6 +379,11 @@ export class Game {
       this.viewportHeight,
       this.pixelsPerWorldUnit,
     );
+    this.mapOverlay?.resize(
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+    );
 
     if (this.player && this.inputManager) {
       if (!this.inputManager.hasPointerMoved()) {
@@ -378,6 +407,7 @@ export class Game {
       !this.inputManager ||
       !this.movementSystem ||
       !this.background ||
+      !this.mapOverlay ||
       !this.petalSystem ||
       !this.enemySystem ||
       !this.combatSystem ||
@@ -387,6 +417,7 @@ export class Game {
     }
 
     this.syncViewportIfNeeded();
+    this.mapTileTexture?.syncIfNeeded();
 
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
@@ -419,6 +450,19 @@ export class Game {
 
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
+    const playerInBush = isCircleOverlappingBush(
+      this.player.position.x,
+      this.player.position.y,
+      this.player.radius,
+    );
+    this.mapOverlay.update(
+      this.player.position.x,
+      this.player.position.y,
+      this.player.position.x,
+      this.player.position.y,
+      playerInBush,
+      deltaTime,
+    );
     this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
     this.directionArrow.syncVisuals(
       centerX,

@@ -1,3 +1,4 @@
+import { resolveCircleMapCollision } from '../data/map';
 import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import { clamp, type Vec2 } from '../utils/math';
@@ -30,6 +31,7 @@ export class MovementSystem {
       if (mag <= 0.0001) {
         player.setVelocity(0, 0);
         player.setLookOffset(0, 0);
+        resolveCircleMapCollision(player.position, player.radius);
         return;
       }
 
@@ -40,6 +42,7 @@ export class MovementSystem {
 
       if (effectiveMaxSpeed <= 0) {
         player.setVelocity(0, 0);
+        resolveCircleMapCollision(player.position, player.radius);
         return;
       }
 
@@ -48,6 +51,7 @@ export class MovementSystem {
         player.position.x + normX * stepDistance,
         player.position.y + normY * stepDistance,
       );
+      resolveCircleMapCollision(player.position, player.radius);
       player.setVelocity(normX * effectiveMaxSpeed, normY * effectiveMaxSpeed);
       return;
     }
@@ -61,6 +65,7 @@ export class MovementSystem {
 
     if (dist <= stopRadius || effectiveMaxSpeed <= 0) {
       player.setVelocity(0, 0);
+      resolveCircleMapCollision(player.position, player.radius);
       return;
     }
 
@@ -77,6 +82,7 @@ export class MovementSystem {
       player.position.x + dirX * stepDistance,
       player.position.y + dirY * stepDistance,
     );
+    resolveCircleMapCollision(player.position, player.radius);
     player.setVelocity(dirX * speed, dirY * speed);
   }
 }

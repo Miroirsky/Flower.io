@@ -4,7 +4,11 @@ import {
   rollEnemyLootTables,
   type EnemyTypeId,
 } from '../data/enemies';
-import { selectWeightedEnemyType } from '../data/map';
+import {
+  isCircleOnNormalTile,
+  resolveCircleMapCollision,
+  selectWeightedEnemyType,
+} from '../data/map';
 import { Enemy } from '../entities/Enemy';
 import { LootDrop } from '../entities/LootDrop';
 import type { Player } from '../entities/Player';
@@ -76,6 +80,9 @@ export class EnemySystem {
       }
 
       enemy.update(deltaTime);
+      if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+        enemy.bounceHeading();
+      }
 
       const distFromPlayer = distance(
         player.position.x,
@@ -105,6 +112,7 @@ export class EnemySystem {
     for (let i = this.lootDrops.length - 1; i >= 0; i--) {
       const drop = this.lootDrops[i];
       drop.update(deltaTime);
+      resolveCircleMapCollision(drop.position, GAME_CONFIG.loot.tileHalfSize);
 
       const distFromPlayer = distance(
         player.position.x,
@@ -234,25 +242,32 @@ export class EnemySystem {
     const { spawnMarginMin, spawnMarginMax } = GAME_CONFIG.enemies;
     const def = ENEMY_DEFINITIONS[typeId];
 
-    const theta = Math.random() * Math.PI * 2;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
+    // Mobs only spawn on normal grass tiles (never on rock, bush, or outside the 640x640 map)
+    const maxAttempts = 24;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const theta = Math.random() * Math.PI * 2;
+      const cos = Math.cos(theta);
+      const sin = Math.sin(theta);
 
-    // Distance from viewport center to the screen rectangle border along angle theta
-    const distToVerticalEdge =
-      Math.abs(cos) > 1e-4 ? halfViewW / Math.abs(cos) : Number.POSITIVE_INFINITY;
-    const distToHorizontalEdge =
-      Math.abs(sin) > 1e-4 ? halfViewH / Math.abs(sin) : Number.POSITIVE_INFINITY;
-    const edgeDistance = Math.min(distToVerticalEdge, distToHorizontalEdge);
+      // Distance from viewport center to the screen rectangle border along angle theta
+      const distToVerticalEdge =
+        Math.abs(cos) > 1e-4 ? halfViewW / Math.abs(cos) : Number.POSITIVE_INFINITY;
+      const distToHorizontalEdge =
+        Math.abs(sin) > 1e-4 ? halfViewH / Math.abs(sin) : Number.POSITIVE_INFINITY;
+      const edgeDistance = Math.min(distToVerticalEdge, distToHorizontalEdge);
 
-    const margin =
-      spawnMarginMin + Math.random() * (spawnMarginMax - spawnMarginMin);
-    const spawnDist = edgeDistance + def.radius + margin;
+      const margin =
+        spawnMarginMin + Math.random() * (spawnMarginMax - spawnMarginMin);
+      const spawnDist = edgeDistance + def.radius + margin;
 
-    const worldX = player.position.x + cos * spawnDist;
-    const worldY = player.position.y + sin * spawnDist;
+      const worldX = player.position.x + cos * spawnDist;
+      const worldY = player.position.y + sin * spawnDist;
 
-    this.spawnEnemyAt(typeId, worldX, worldY);
+      if (isCircleOnNormalTile(worldX, worldY, def.radius)) {
+        this.spawnEnemyAt(typeId, worldX, worldY);
+        return;
+      }
+    }
   }
 
   private removeEnemyAt(index: number): void {

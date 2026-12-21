@@ -985,6 +985,156 @@
   -webkit-text-stroke: 2.5px #1e1e1e;
 }
 
+.editor-preview-strip[hidden] {
+  display: none;
+}
+
+/* ==========================================================================
+   Map Painter Widget (64x64 pixel canvas -> 640x640 world units)
+   ========================================================================== */
+
+.map-editor-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-editor-info {
+  font-size: 12px;
+  color: #e6d6ff;
+  -webkit-text-stroke: 2.4px #1e1e1e;
+  text-align: center;
+}
+
+.map-editor-brush-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.map-editor-brush-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background-color: #5a388a;
+  border: 3.5px solid #3a205f;
+  font-family: inherit;
+  font-size: 13.5px;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+  cursor: pointer;
+  transition: filter 0.1s ease, transform 0.08s ease;
+}
+
+.map-editor-brush-btn:hover {
+  filter: brightness(1.08);
+}
+
+.map-editor-brush-btn.is-active {
+  background-color: #8454c7;
+  border-color: #f5dc52;
+  box-shadow: 0 0 0 2px rgba(245, 220, 82, 0.35);
+}
+
+.map-editor-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 2.5px solid #1e1e1e;
+  flex-shrink: 0;
+}
+
+.map-editor-tools-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.map-editor-size-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.map-editor-size-label {
+  font-size: 12.5px;
+  -webkit-text-stroke: 2.5px #1e1e1e;
+}
+
+.map-editor-size-btn {
+  min-width: 38px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background-color: #5a388a;
+  border: 3px solid #3a205f;
+  font-family: inherit;
+  font-size: 12px;
+  -webkit-text-stroke: 2.4px #1e1e1e;
+  cursor: pointer;
+}
+
+.map-editor-size-btn:hover {
+  filter: brightness(1.08);
+}
+
+.map-editor-size-btn.is-active {
+  background-color: #8454c7;
+  border-color: #f5dc52;
+}
+
+.map-editor-canvas-wrap {
+  position: relative;
+  width: min(360px, 100%);
+  aspect-ratio: 1 / 1;
+  border: 4px solid #261240;
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: #1ea761;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  touch-action: none;
+}
+
+.map-editor-pixel-canvas,
+.map-editor-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.map-editor-pixel-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: crosshair;
+}
+
+.map-editor-overlay-canvas {
+  pointer-events: none;
+}
+
+.map-editor-status,
+.map-editor-counts {
+  font-size: 12px;
+  color: #f0e4ff;
+  -webkit-text-stroke: 2.4px #1e1e1e;
+  text-align: center;
+}
+
+.map-editor-counts {
+  color: #c8f5d6;
+}
+
 @media (max-width: 720px) {
   .editor-panel {
     left: 12px;
