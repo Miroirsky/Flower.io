@@ -58,3 +58,24 @@ export function createBagIconSvg(): SVGSVGElement {
   svg.append(path, tie);
   return svg;
 }
+
+/** Creates the white 8-tooth gear icon for the settings toggle button. */
+export function createGearIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', '38');
+  svg.setAttribute('height', '38');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute(
+    'd',
+    'M27.4 8h9.2l1.6 6.2c1.6.5 3.1 1.1 4.5 1.9l5.5-3.2 6.5 6.5-3.2 5.5c.8 1.4 1.4 2.9 1.9 4.5L59.6 31v9.2l-6.2 1.6c-.5 1.6-1.1 3.1-1.9 4.5l3.2 5.5-6.5 6.5-5.5-3.2c-1.4.8-2.9 1.4-4.5 1.9L36.6 63.2h-9.2l-1.6-6.2c-1.6-.5-3.1-1.1-4.5-1.9l-5.5 3.2-6.5-6.5 3.2-5.5c-.8-1.4-1.4-2.9-1.9-4.5L4.4 40.2V31l6.2-1.6c.5-1.6 1.1-3.1 1.9-4.5l-3.2-5.5 6.5-6.5 5.5 3.2c1.4-.8 2.9-1.4 4.5-1.9L27.4 8zM32 25.6a10 10 0 1 0 0 20 10 10 0 0 0 0-20z',
+  );
+  path.setAttribute('transform', 'translate(0 -3.6)');
+  path.setAttribute('fill', '#ffffff');
+  path.setAttribute('fill-rule', 'evenodd');
+
+  svg.appendChild(path);
+  return svg;
+}

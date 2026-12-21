@@ -30,12 +30,15 @@ export class DirectionArrow {
     pixelsPerWorldUnit: number,
     cursorWorldOffset: Readonly<Vec2>,
     currentSpeed: number,
+    effectiveMaxSpeed: number = GAME_CONFIG.movement.maxSpeed,
   ): void {
     const dist = Math.hypot(cursorWorldOffset.x, cursorWorldOffset.y);
     const stopRadius = GAME_CONFIG.movement.stopRadius;
     const opacity =
-      clamp(currentSpeed / GAME_CONFIG.movement.maxSpeed, 0, 1) *
-      GAME_CONFIG.arrow.maxAlpha;
+      effectiveMaxSpeed > 0.0001
+        ? clamp(currentSpeed / effectiveMaxSpeed, 0, 1) *
+          GAME_CONFIG.arrow.maxAlpha
+        : 0;
 
     this.view.position.set(screenX, screenY);
     this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);

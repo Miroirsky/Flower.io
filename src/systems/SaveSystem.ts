@@ -11,11 +11,38 @@ export interface SavedPetalEntry {
   readonly rarity: Rarity;
 }
 
+export interface SavedSettings {
+  readonly keyboardMovement: boolean;
+  readonly speedPercent: number;
+}
+
 export interface SavedInventoryState {
   readonly version: number;
   readonly items: SavedPetalEntry[];
   readonly equippedSlots: (SavedPetalEntry | null)[];
   readonly stacked?: boolean;
+  readonly settings?: SavedSettings;
+}
+
+function sanitizeSavedSettings(raw: unknown): SavedSettings | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const candidate = raw as {
+    keyboardMovement?: unknown;
+    speedPercent?: unknown;
+  };
+  const keyboardMovement =
+    typeof candidate.keyboardMovement === 'boolean'
+      ? candidate.keyboardMovement
+      : false;
+  const rawSpeed =
+    typeof candidate.speedPercent === 'number' &&
+    Number.isFinite(candidate.speedPercent)
+      ? candidate.speedPercent
+      : 100;
+  const speedPercent = Math.max(0, Math.min(100, Math.round(rawSpeed)));
+  return { keyboardMovement, speedPercent };
 }
 
 function sanitizeSavedEntry(raw: unknown): SavedPetalEntry | null {
@@ -37,11 +64,16 @@ export class SaveSystem {
   private readonly enabled: boolean;
   private readonly storageKey: string;
   private readonly version: number;
+  private cachedSettings: SavedSettings | undefined;
 
   constructor() {
     this.enabled = GAME_CONFIG.save.enabled;
     this.storageKey = GAME_CONFIG.save.storageKey;
     this.version = GAME_CONFIG.save.version;
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
   }
 
   /**
@@ -54,24 +86,17 @@ export class SaveSystem {
     }
 
     try {
-      const rawJson = window.localStorage.getItem(this.storageKey);
-      if (!rawJson) {
+      const parsed = this.readRawPayload();
+      if (!parsed) {
         return null;
       }
 
-      const parsed = JSON.parse(rawJson) as {
-        version?: unknown;
-        items?: unknown;
-        equippedSlots?: unknown;
-        stacked?: unknown;
-      };
+      const settings = sanitizeSavedSettings(parsed.settings);
+      if (settings) {
+        this.cachedSettings = settings;
+      }
 
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        !Array.isArray(parsed.items) ||
-        !Array.isArray(parsed.equippedSlots)
-      ) {
+      if (!Array.isArray(parsed.items) || !Array.isArray(parsed.equippedSlots)) {
         return null;
       }
 
@@ -107,35 +132,102 @@ export class SaveSystem {
         items,
         equippedSlots,
         stacked,
+        settings,
       };
     } catch {
       return null;
     }
   }
 
-  public save(state: Omit<SavedInventoryState, 'version'>): void {
+  public loadSettings(): SavedSettings | null {
     if (!this.enabled) {
-      return;
+      return null;
+    }
+
+    if (this.cachedSettings) {
+      return this.cachedSettings;
     }
 
     try {
+      const parsed = this.readRawPayload();
+      if (!parsed) {
+        return null;
+      }
+      const settings = sanitizeSavedSettings(parsed.settings);
+      if (settings) {
+        this.cachedSettings = settings;
+        return settings;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  public save(state: Omit<SavedInventoryState, 'version'>): boolean {
+    if (!this.enabled) {
+      return false;
+    }
+
+    try {
+      const settings = state.settings ?? this.cachedSettings;
+      if (settings) {
+        this.cachedSettings = settings;
+      }
+
       const payload: SavedInventoryState = {
         version: this.version,
         items: state.items,
         equippedSlots: state.equippedSlots,
         stacked: state.stacked,
+        ...(settings ? { settings } : {}),
       };
       window.localStorage.setItem(this.storageKey, JSON.stringify(payload));
+      return true;
     } catch {
       // Ignore storage quota or private-mode security errors gracefully
+      return false;
+    }
+  }
+
+  public saveSettings(settings: SavedSettings): boolean {
+    this.cachedSettings = settings;
+    if (!this.enabled) {
+      return false;
+    }
+
+    try {
+      const existing = this.readRawPayload() ?? {};
+      const payload = {
+        ...existing,
+        version: this.version,
+        settings,
+      };
+      window.localStorage.setItem(this.storageKey, JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
     }
   }
 
   public clear(): void {
+    this.cachedSettings = undefined;
     try {
       window.localStorage.removeItem(this.storageKey);
     } catch {
       // Ignore storage errors gracefully
     }
+  }
+
+  private readRawPayload(): Record<string, unknown> | null {
+    const rawJson = window.localStorage.getItem(this.storageKey);
+    if (!rawJson) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
   }
 }

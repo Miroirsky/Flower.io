@@ -16,7 +16,7 @@ export const PLAYER_EYE_FULL_SHIFT_DISTANCE = 1.75;
 /** Cursor distance within which speed is 0 (touching the player). */
 export const MOVEMENT_STOP_RADIUS = 0.5;
 /** Cursor distance at which speed reaches MOVEMENT_MAX_SPEED. */
-export const MOVEMENT_MAX_SPEED_DISTANCE = 10.0;
+export const MOVEMENT_MAX_SPEED_DISTANCE = 3.75;
 /** Maximum movement speed in world units per second. */
 export const MOVEMENT_MAX_SPEED = 5.0;
 /** Maximum frame delta time in seconds to prevent jumps after tab switches. */

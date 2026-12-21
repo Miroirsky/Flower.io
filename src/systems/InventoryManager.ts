@@ -94,6 +94,21 @@ export class InventoryManager {
     this.persist();
   }
 
+  public saveNow(): boolean {
+    return this.persist();
+  }
+
+  public resetToDefaults(): void {
+    this.items.length = 0;
+    this.equippedSlots.fill(null);
+    this.stackedPreference = UI_INVENTORY_DEFAULT_STACKED;
+    this.nextInstanceSeq = 1;
+    this.seedStartingItems();
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
   public addPetal(petalId: PetalTypeId, count = 1, rarity?: Rarity): void {
     if (count <= 0 || !isValidPetalId(petalId)) {
       return;
@@ -284,17 +299,19 @@ export class InventoryManager {
     }
   }
 
-  private persist(): void {
-    this.saveSystem?.save({
-      items: this.items.map((item) => ({
-        petalId: item.petalId,
-        rarity: item.rarity,
-      })),
-      equippedSlots: this.equippedSlots.map((slot) =>
-        slot ? { petalId: slot.petalId, rarity: slot.rarity } : null,
-      ),
-      stacked: this.stackedPreference,
-    });
+  private persist(): boolean {
+    return (
+      this.saveSystem?.save({
+        items: this.items.map((item) => ({
+          petalId: item.petalId,
+          rarity: item.rarity,
+        })),
+        equippedSlots: this.equippedSlots.map((slot) =>
+          slot ? { petalId: slot.petalId, rarity: slot.rarity } : null,
+        ),
+        stacked: this.stackedPreference,
+      }) ?? false
+    );
   }
 
   private persistAndNotify(): void {

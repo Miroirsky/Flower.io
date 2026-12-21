@@ -20,6 +20,7 @@ export interface InventoryCardDragStart {
 
 export interface InventoryUIOptions {
   readonly onCardPointerDown: (payload: InventoryCardDragStart) => void;
+  readonly onOpen?: () => void;
 }
 
 export class InventoryUI {
@@ -132,6 +133,9 @@ export class InventoryUI {
     this.mount.append(this.toggleButton, this.panel);
 
     this.unsubscribeInventory = this.inventory.subscribe(() => {
+      this.stacked = this.inventory.isStackedPreferred();
+      this.stackCheckboxBtn.classList.toggle('is-checked', this.stacked);
+      this.stackCheckboxBtn.setAttribute('aria-checked', String(this.stacked));
       this.renderSections();
     });
 
@@ -147,6 +151,7 @@ export class InventoryUI {
     if (this.isOpen) {
       return;
     }
+    this.options.onOpen?.();
     this.isOpen = true;
     this.panel.hidden = false;
     this.toggleButton.setAttribute('aria-expanded', 'true');

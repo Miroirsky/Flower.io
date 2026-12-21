@@ -9,6 +9,10 @@ export const UI_INVENTORY_STACK_LABEL = 'Stack';
 export const UI_INVENTORY_DEFAULT_STACKED = true;
 export const UI_INVENTORY_EMPTY_SEARCH_TEXT = 'No petals found.';
 
+export const UI_SETTINGS_TITLE = 'Settings';
+export const UI_SETTINGS_TAB_SAVES = 'Saves';
+export const UI_SETTINGS_TAB_MOVEMENTS = 'Movements';
+
 /** Pointer movement distance (pixels) before a click becomes a petal drag. */
 export const UI_DRAG_THRESHOLD_PX = 4;
 

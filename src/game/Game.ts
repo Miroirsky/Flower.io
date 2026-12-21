@@ -9,10 +9,12 @@ import { InventoryManager } from '../systems/InventoryManager';
 import { MovementSystem } from '../systems/MovementSystem';
 import { PetalSystem } from '../systems/PetalSystem';
 import { SaveSystem } from '../systems/SaveSystem';
+import { SettingsManager } from '../systems/SettingsManager';
 import { applyUiTheme } from '../ui/applyUiTheme';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
+import { SettingsUI } from '../ui/SettingsUI';
 import { clamp } from '../utils/math';
 import { GAME_CONFIG } from './config';
 import { GameLoop } from './GameLoop';
@@ -27,12 +29,14 @@ export class Game {
   private inputManager: InputManager | null = null;
   private movementSystem: MovementSystem | null = null;
   private saveSystem: SaveSystem | null = null;
+  private settingsManager: SettingsManager | null = null;
   private inventoryManager: InventoryManager | null = null;
   private petalSystem: PetalSystem | null = null;
   private enemySystem: EnemySystem | null = null;
   private combatSystem: CombatSystem | null = null;
   private hudLayer: HTMLDivElement | null = null;
   private inventoryUI: InventoryUI | null = null;
+  private settingsUI: SettingsUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
   private dragDropController: DragDropController | null = null;
   private gameLoop: GameLoop | null = null;
@@ -90,6 +94,7 @@ export class Game {
     this.movementSystem = new MovementSystem();
     this.saveSystem = new SaveSystem();
     this.inventoryManager = new InventoryManager(this.saveSystem);
+    this.settingsManager = new SettingsManager(this.saveSystem);
     this.petalSystem = new PetalSystem(this.inventoryManager);
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
@@ -108,6 +113,9 @@ export class Game {
     this.container.appendChild(this.hudLayer);
 
     this.inventoryUI = new InventoryUI(this.hudLayer, this.inventoryManager, {
+      onOpen: () => {
+        this.settingsUI?.close();
+      },
       onCardPointerDown: ({ instanceId, petalId, rarity, event }) => {
         this.dragDropController?.startFromInventory(
           instanceId,
@@ -116,6 +124,14 @@ export class Game {
           event,
         );
       },
+    });
+
+    this.settingsUI = new SettingsUI(this.hudLayer, this.settingsManager, {
+      onOpen: () => {
+        this.inventoryUI?.close();
+      },
+      onSave: () => this.saveGameData(),
+      onResetData: () => this.resetGameData(),
     });
 
     this.petalBarUI = new PetalBarUI(this.hudLayer, this.inventoryManager, {
@@ -151,6 +167,7 @@ export class Game {
     this.gameLoop?.destroy();
     this.dragDropController?.destroy();
     this.petalBarUI?.destroy();
+    this.settingsUI?.destroy();
     this.inventoryUI?.destroy();
     this.hudLayer?.remove();
     this.hudLayer = null;
@@ -253,12 +270,23 @@ export class Game {
       y: (pointer.y - centerY) / this.pixelsPerWorldUnit,
     };
 
+    const keyboardMovement =
+      this.settingsManager?.isKeyboardMovementEnabled() ?? false;
+    const speedMultiplier = this.settingsManager?.getSpeedMultiplier() ?? 1;
+    const effectiveMaxSpeed = GAME_CONFIG.movement.maxSpeed * speedMultiplier;
+
     // Stop player movement and hide the direction arrow while any menu is open
-    if (this.isMenuOpen()) {
+    const menuOpen = this.isMenuOpen();
+    if (menuOpen) {
       this.player.setVelocity(0, 0);
       this.player.setLookOffset(0, 0);
+      this.inputManager.clearKeys();
     } else {
-      this.movementSystem.update(this.player, cursorWorldOffset, deltaTime);
+      this.movementSystem.update(this.player, cursorWorldOffset, deltaTime, {
+        keyboardMovement,
+        keyboardDirection: this.inputManager.getKeyboardMovementVector(),
+        speedMultiplier,
+      });
     }
 
     // Keep player centered on screen while moving the world underneath
@@ -268,8 +296,9 @@ export class Game {
       centerX,
       centerY,
       this.pixelsPerWorldUnit,
-      cursorWorldOffset,
+      menuOpen || keyboardMovement ? { x: 0, y: 0 } : cursorWorldOffset,
       this.player.getSpeed(),
+      effectiveMaxSpeed,
     );
 
     // Update orbiting petals, resolve petal-enemy combat, update enemies/loot, and sync HUD cooldowns
@@ -292,7 +321,25 @@ export class Game {
   };
 
   private isMenuOpen(): boolean {
-    return this.inventoryUI?.isInventoryOpen() ?? false;
+    return (
+      (this.inventoryUI?.isInventoryOpen() ?? false) ||
+      (this.settingsUI?.isSettingsOpen() ?? false)
+    );
+  }
+
+  private saveGameData(): boolean {
+    const savedInventory = this.inventoryManager?.saveNow() ?? false;
+    const savedSettings = this.settingsManager?.saveNow() ?? false;
+    return savedInventory || savedSettings;
+  }
+
+  private resetGameData(): void {
+    this.saveSystem?.clear();
+    this.inventoryManager?.resetToDefaults();
+    this.settingsManager?.resetToDefaults();
+    this.player?.setPosition(0, 0);
+    this.player?.setVelocity(0, 0);
+    this.player?.setLookOffset(0, 0);
   }
 
   private readonly handleResize = (): void => {
