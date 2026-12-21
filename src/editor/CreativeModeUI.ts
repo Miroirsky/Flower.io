@@ -23,6 +23,7 @@ import {
 } from './editorHelpers';
 import { ExportModal } from './ExportModal';
 import { LivePreviewCanvas } from './LivePreviewCanvas';
+import { RewardTablePreview } from './RewardTablePreview';
 
 type EditorTabId =
   | 'admin'
@@ -65,6 +66,8 @@ export class CreativeModeUI {
 
   private readonly livePreview: LivePreviewCanvas;
   private readonly exportModal: ExportModal;
+  private readonly overviewDropPreviews: RewardTablePreview[] = [];
+  private readonly tableDropPreviews: RewardTablePreview[] = [];
 
   private isOpen = false;
   private activeTab: EditorTabId = 'admin';
@@ -241,6 +244,7 @@ export class CreativeModeUI {
       this.ensureSelectionsValid();
       this.syncDraftStatus();
       this.updateLivePreview();
+      this.syncActiveDropPreviews();
     });
 
     void detectSaveCapabilities().then((caps) => {
@@ -283,6 +287,8 @@ export class CreativeModeUI {
       this.feedbackTimer = null;
     }
     this.unsubscribeConfig();
+    this.clearOverviewDropPreviews();
+    this.clearTableDropPreviews();
     this.livePreview.destroy();
     this.exportModal.destroy();
     this.toggleButton.removeEventListener('click', this.handleToggleClick);
@@ -375,6 +381,7 @@ export class CreativeModeUI {
 
   private updateLivePreview(): void {
     const draft = configStore.getDraftSnapshot();
+    this.clearOverviewDropPreviews();
     this.previewExtra.replaceChildren();
 
     switch (this.activeTab) {
@@ -505,9 +512,28 @@ export class CreativeModeUI {
         });
         const enemy = draft.enemies[this.selectedDropsEnemyId];
         this.previewCaption.textContent = enemy
-          ? `${enemy.name} Drop Pool (${enemy.lootTables.length} tables)`
+          ? `${enemy.name} Drop Overview (${enemy.lootTables.length} tables)`
           : 'Drops Preview';
         if (enemy) {
+          const overviewList = document.createElement('div');
+          overviewList.className = 'editor-drop-overview-list';
+
+          if (enemy.lootTables.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'editor-preview-stat outlined-text';
+            empty.textContent = 'No reward tables configured.';
+            overviewList.appendChild(empty);
+          } else {
+            for (const table of enemy.lootTables) {
+              const preview = new RewardTablePreview({
+                table,
+                variant: 'overview',
+              });
+              this.overviewDropPreviews.push(preview);
+              overviewList.appendChild(preview.element);
+            }
+          }
+
           const spawnTestBtn = document.createElement('button');
           spawnTestBtn.type = 'button';
           spawnTestBtn.className = 'editor-btn editor-btn-sm outlined-text';
@@ -515,7 +541,7 @@ export class CreativeModeUI {
           spawnTestBtn.addEventListener('click', () =>
             this.spawnEnemyNearPlayer(this.selectedDropsEnemyId),
           );
-          this.previewExtra.appendChild(spawnTestBtn);
+          this.previewExtra.append(overviewList, spawnTestBtn);
         }
         break;
       }
@@ -524,6 +550,7 @@ export class CreativeModeUI {
 
   private renderActiveTab(): void {
     const scrollTop = this.contentArea.scrollTop;
+    this.clearTableDropPreviews();
     this.contentArea.replaceChildren();
     const draft = configStore.getDraftSnapshot();
 
@@ -1697,6 +1724,16 @@ export class CreativeModeUI {
         tableHeader.append(tableTitle, chanceWrap, addRewardBtn, delTableBtn);
         tableCard.appendChild(tableHeader);
 
+        // Two-column body: animated single-petal preview on the left, editable OR rewards on the right
+        const tableBody = document.createElement('div');
+        tableBody.className = 'editor-loot-table-body';
+
+        const tablePreview = new RewardTablePreview({
+          table,
+          variant: 'compact',
+        });
+        this.tableDropPreviews.push(tablePreview);
+
         // Reward options inside this table (mutually exclusive OR choices when table succeeds)
         const rewardsList = document.createElement('div');
         rewardsList.className = 'editor-drops-list';
@@ -1789,7 +1826,8 @@ export class CreativeModeUI {
           });
         }
 
-        tableCard.appendChild(rewardsList);
+        tableBody.append(tablePreview.element, rewardsList);
+        tableCard.appendChild(tableBody);
         tablesList.appendChild(tableCard);
       });
     }
@@ -1849,6 +1887,36 @@ export class CreativeModeUI {
 
     bar.append(pills, actions);
     return bar;
+  }
+
+  private clearOverviewDropPreviews(): void {
+    for (const preview of this.overviewDropPreviews) {
+      preview.destroy();
+    }
+    this.overviewDropPreviews.length = 0;
+  }
+
+  private clearTableDropPreviews(): void {
+    for (const preview of this.tableDropPreviews) {
+      preview.destroy();
+    }
+    this.tableDropPreviews.length = 0;
+  }
+
+  /** Keeps individual reward table previews synced immediately on draft edits without remounting. */
+  private syncActiveDropPreviews(): void {
+    if (this.activeTab !== 'drops') {
+      return;
+    }
+    const enemy = configStore.getDraftSnapshot().enemies[this.selectedDropsEnemyId];
+    if (!enemy) {
+      return;
+    }
+    if (this.tableDropPreviews.length === enemy.lootTables.length) {
+      for (let i = 0; i < enemy.lootTables.length; i++) {
+        this.tableDropPreviews[i].update(enemy.lootTables[i]);
+      }
+    }
   }
 
   private spawnEnemyNearPlayer(enemyId: string): void {

@@ -232,45 +232,9 @@ export class LivePreviewCanvas {
       this.disposables.push(enemy);
       this.sceneRoot.addChild(enemy.view);
 
-      const enemyPpu = Math.max(22, Math.min(42, 40 / Math.max(0.5, def.radius)));
-      this.activePpu = enemyPpu;
-      enemy.syncVisuals(0, 0.25, 64, cy, enemyPpu);
-
-      // Show up to 9 unique reward options across all configured reward tables
-      const seen = new Set<string>();
-      const previewRewards: { petalId: PetalTypeId; rarity: Rarity }[] = [];
-      for (const table of def.lootTables) {
-        for (const reward of table.rewards) {
-          const key = `${reward.rarity}:${reward.petalId}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          previewRewards.push({ petalId: reward.petalId, rarity: reward.rarity });
-          if (previewRewards.length >= 9) break;
-        }
-        if (previewRewards.length >= 9) break;
-      }
-
-      const cols = Math.min(3, Math.max(1, previewRewards.length));
-      const rows = Math.ceil(previewRewards.length / cols);
-      const dropPpu = 54;
-
-      previewRewards.forEach((reward, idx) => {
-        if (!PETAL_DEFINITIONS[reward.petalId] || !RARITY_META[reward.rarity]) {
-          return;
-        }
-        const drop = new LootDrop(reward.petalId, reward.rarity, 0, 0, 0);
-        drop.update(1);
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        const dx = 122 + col * 38;
-        const dy = cy + (row - (rows - 1) * 0.5) * 38;
-        drop.position.x = dx;
-        drop.position.y = dy;
-        this.activeDrops.push(drop);
-        this.disposables.push(drop);
-        this.sceneRoot.addChild(drop.view);
-        drop.syncVisuals(0, 0, 0, 0, dropPpu);
-      });
+      const fitHeightWorld = def.radius * 2 + 1.9;
+      this.activePpu = Math.max(22, Math.min(64, (this.height * 0.82) / fitHeightWorld));
+      enemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
       return;
     }
 
@@ -349,17 +313,10 @@ export class LivePreviewCanvas {
       return;
     }
 
-    if (this.currentScene.kind === 'drops') {
-      if (this.activeEnemy) {
-        this.activeEnemy.view.children[0].rotation = Math.sin(this.elapsed * 0.85) * 0.5 - 0.35;
-        this.activeEnemy.syncVisuals(0, 0.25, 64, cy, this.activePpu);
-      }
-      this.activeDrops.forEach((drop, idx) => {
-        const bob = Math.sin(this.elapsed * 4.2 + idx * 0.7) * 2.5;
-        drop.view.visible = true;
-        drop.view.position.set(drop.position.x, drop.position.y + bob);
-        drop.view.scale.set(0.58);
-      });
+    if (this.currentScene.kind === 'drops' && this.activeEnemy) {
+      this.activeEnemy.view.children[0].rotation =
+        Math.sin(this.elapsed * 0.85) * 0.55 - 0.4;
+      this.activeEnemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
       return;
     }
 

@@ -1,5 +1,4 @@
 // Petal orbit settings, HUD slot count, starting loadout, and individual petal base stats.
-// Rarity is an independent property of each petal instance (Common by default).
 
 /** Number of slots in the bottom HUD petal bar. */
 export const PETAL_BAR_SLOT_COUNT = 5;
@@ -50,5 +49,16 @@ export const PETALS = {
     outlineWidth: 0.055,
     tip: 'Good for quick damaging but low damage per hit.',
     description: 'A classic flower known for its beauty and fragrance.',
+  },
+  custom_petal: {
+    name: 'Daisy',
+    damage: 0.1,
+    cooldown: 0.12,
+    radius: 0.125,
+    fillColor: '#ffffff',
+    outlineColor: '#dedede',
+    outlineWidth: 0.035,
+    tip: 'Really fast but weak (good for farming weak ennemies)',
+    description: 'The petal of one of the most commond flower.',
   },
 } as const;
