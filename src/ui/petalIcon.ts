@@ -1,6 +1,11 @@
+import type { EnemyDefinition } from '../data/enemies';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function numberToHexCss(num: number): string {
+  return `#${(num & 0xffffff).toString(16).padStart(6, '0')}`;
+}
 
 /**
  * Creates a crisp SVG icon for a petal card or HUD slot.
@@ -139,5 +144,89 @@ export function createMusicIconSvg(): SVGSVGElement {
   path.setAttribute('fill', '#ffffff');
 
   svg.appendChild(path);
+  return svg;
+}
+
+/** Creates a miniature top-down SVG icon matching an enemy's body, mandibles, and optional abdomen. */
+export function createEnemyIconSvg(
+  enemy: EnemyDefinition,
+  sizePx = 34,
+): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', String(sizePx));
+  svg.setAttribute('height', String(sizePx));
+  svg.setAttribute('aria-hidden', 'true');
+
+  const bodyCss = numberToHexCss(enemy.bodyColor);
+  const outlineCss = numberToHexCss(enemy.outlineColor);
+  const mandibleCss = numberToHexCss(enemy.mandibleColor);
+
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('transform', 'translate(32 32) rotate(-28)');
+
+  const r = enemy.abdomen ? 12.5 : 15.5;
+  const outlineRatio =
+    enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.28;
+  const innerR = Math.max(r * (1 - outlineRatio), 2);
+  const frontX = enemy.abdomen ? r * 0.25 : 0;
+
+  // Mandibles
+  const m1 = document.createElementNS(SVG_NS, 'line');
+  m1.setAttribute('x1', String(frontX + r * 0.45));
+  m1.setAttribute('y1', String(-r * 0.34));
+  m1.setAttribute('x2', String(frontX + r * 1.24));
+  m1.setAttribute('y2', String(-r * 0.25));
+  m1.setAttribute('stroke', mandibleCss);
+  m1.setAttribute('stroke-width', String(r * 0.34));
+  m1.setAttribute('stroke-linecap', 'round');
+
+  const m2 = document.createElementNS(SVG_NS, 'line');
+  m2.setAttribute('x1', String(frontX + r * 0.45));
+  m2.setAttribute('y1', String(r * 0.34));
+  m2.setAttribute('x2', String(frontX + r * 1.24));
+  m2.setAttribute('y2', String(r * 0.25));
+  m2.setAttribute('stroke', mandibleCss);
+  m2.setAttribute('stroke-width', String(r * 0.34));
+  m2.setAttribute('stroke-linecap', 'round');
+
+  g.append(m1, m2);
+
+  // Optional rear abdomen
+  if (enemy.abdomen) {
+    const abR = Math.min(18, r * enemy.abdomen.radiusFactor);
+    const abInnerR = Math.max(abR * (1 - outlineRatio * 0.85), 2);
+    const abX = frontX - r * Math.min(1.35, enemy.abdomen.offsetFactor);
+
+    const abOuter = document.createElementNS(SVG_NS, 'circle');
+    abOuter.setAttribute('cx', String(abX));
+    abOuter.setAttribute('cy', '0');
+    abOuter.setAttribute('r', String(abR));
+    abOuter.setAttribute('fill', outlineCss);
+
+    const abInner = document.createElementNS(SVG_NS, 'circle');
+    abInner.setAttribute('cx', String(abX));
+    abInner.setAttribute('cy', '0');
+    abInner.setAttribute('r', String(abInnerR));
+    abInner.setAttribute('fill', bodyCss);
+
+    g.append(abOuter, abInner);
+  }
+
+  // Main body
+  const mainOuter = document.createElementNS(SVG_NS, 'circle');
+  mainOuter.setAttribute('cx', String(frontX));
+  mainOuter.setAttribute('cy', '0');
+  mainOuter.setAttribute('r', String(r));
+  mainOuter.setAttribute('fill', outlineCss);
+
+  const mainInner = document.createElementNS(SVG_NS, 'circle');
+  mainInner.setAttribute('cx', String(frontX));
+  mainInner.setAttribute('cy', '0');
+  mainInner.setAttribute('r', String(innerR));
+  mainInner.setAttribute('fill', bodyCss);
+
+  g.append(mainOuter, mainInner);
+  svg.appendChild(g);
   return svg;
 }

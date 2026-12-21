@@ -1589,15 +1589,18 @@ body.is-dragging-petal {
 }
 
 /* ==========================================================================
-   Tab Map Overlay (centered big square)
+   Tab Map Overlay (centered big square + Left Mob Spawns + Right Map Drops)
    ========================================================================== */
 .map-overlay {
   position: fixed;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(72vmin, 600px);
-  height: min(72vmin, 600px);
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 14px;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
   z-index: 25;
 }
@@ -1608,8 +1611,9 @@ body.is-dragging-petal {
 
 .map-overlay-frame {
   position: relative;
-  width: 100%;
-  height: 100%;
+  width: min(62vmin, 520px);
+  height: min(62vmin, 520px);
+  flex-shrink: 0;
   border: 6px solid #2b241d;
   border-radius: 10px;
   overflow: hidden;
@@ -1629,6 +1633,305 @@ body.is-dragging-petal {
 .map-overlay-tile-canvas {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+}
+
+.map-side-panel {
+  width: min(255px, 24vw);
+  height: min(62vmin, 520px);
+  background-color: rgba(45, 58, 52, 0.94);
+  border: 6px solid #2b241d;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.map-panel-header {
+  padding: 10px 12px;
+  background-color: rgba(24, 32, 28, 0.55);
+  border-bottom: 4px solid #2b241d;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.map-panel-title {
+  font-size: 20px;
+  line-height: 1.1;
+  -webkit-text-stroke: 4px #1e1e1e;
+}
+
+.map-panel-list {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: #5b7569 transparent;
+}
+
+.map-panel-list::-webkit-scrollbar {
+  width: 7px;
+}
+
+.map-panel-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.map-panel-list::-webkit-scrollbar-thumb {
+  background-color: #5b7569;
+  border-radius: 999px;
+}
+
+.map-panel-empty {
+  text-align: center;
+  font-size: 14px;
+  opacity: 0.88;
+  margin-top: 18px;
+  -webkit-text-stroke: 3px #1e1e1e;
+}
+
+.map-mob-row,
+.map-drop-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background-color: rgba(0, 0, 0, 0.24);
+  border: 3px solid rgba(255, 255, 255, 0.08);
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.map-mob-row {
+  cursor: pointer;
+}
+
+.map-mob-row:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.map-mob-icon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-drop-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 3.5px solid #555555;
+  background-color: #777777;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-mob-info,
+.map-drop-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.map-mob-name,
+.map-drop-name {
+  font-size: 14.5px;
+  line-height: 1.15;
+  -webkit-text-stroke: 3px #1e1e1e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-mob-rarity,
+.map-drop-rarity {
+  font-size: 12px;
+  line-height: 1.1;
+  -webkit-text-stroke: 2.6px #1e1e1e;
+}
+
+.map-chance-badge {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: #ffe763;
+  -webkit-text-stroke: 3px #1e1e1e;
+}
+
+/* Floating Mob Tooltip (stats + drop chances) */
+.map-mob-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: min(285px, calc(100vw - 20px));
+  background-color: #3a4741;
+  border: 5px solid #232b27;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  pointer-events: none;
+  z-index: 90;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+.map-mob-tooltip[hidden] {
+  display: none;
+}
+
+.map-mob-tooltip-header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.map-mob-tooltip-icon {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-mob-tooltip-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.map-mob-tooltip-name {
+  font-size: 18px;
+  line-height: 1.1;
+  -webkit-text-stroke: 3.8px #1e1e1e;
+}
+
+.map-mob-tooltip-rarity {
+  font-size: 13px;
+  line-height: 1.15;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+}
+
+.map-mob-tooltip-stats {
+  background-color: rgba(0, 0, 0, 0.24);
+  border-radius: 6px;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.map-mob-tooltip-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.map-mob-tooltip-stat-label,
+.map-mob-tooltip-stat-value {
+  font-size: 13.5px;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+}
+
+.map-mob-tooltip-drops {
+  background-color: rgba(0, 0, 0, 0.22);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.map-mob-tooltip-section-title {
+  font-size: 13.5px;
+  color: #d9efe3;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+  margin-bottom: 1px;
+}
+
+.map-mob-tooltip-empty {
+  font-size: 12.5px;
+  opacity: 0.85;
+  -webkit-text-stroke: 2.5px #1e1e1e;
+}
+
+.map-mob-tooltip-drop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.map-mob-tooltip-drop-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.map-mob-tooltip-drop-icon {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 2.5px solid #555555;
+  background-color: #777777;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-mob-tooltip-drop-label {
+  font-size: 12.5px;
+  -webkit-text-stroke: 2.6px #1e1e1e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-mob-tooltip-drop-pct {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: #ffe763;
+  -webkit-text-stroke: 2.6px #1e1e1e;
+}
+
+@media (max-width: 900px) {
+  .map-overlay {
+    flex-direction: column;
+    align-items: center;
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    pointer-events: auto;
+  }
+
+  .map-overlay-frame {
+    width: min(70vmin, 380px);
+    height: min(70vmin, 380px);
+  }
+
+  .map-side-panel {
+    width: min(70vmin, 380px);
+    height: 180px;
+  }
 }
 
 /* ==========================================================================
