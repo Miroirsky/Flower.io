@@ -1,7 +1,7 @@
 // Enemy spawning, despawning, health bar styling, and enemy definitions.
 
 /** Seconds between each spawn attempt. */
-export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.5;
+export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.25;
 
 /** Probability (0 to 1) of spawning an enemy on each attempt. */
 export const ENEMY_SPAWN_CHANCE = 0.05;
