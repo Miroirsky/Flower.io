@@ -3,6 +3,7 @@ import { configStore } from '../data/configStore';
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
+import { preloadRarityStarTexture } from '../rendering/rarityStar';
 import { CombatSystem } from '../systems/CombatSystem';
 import { CraftingSystem } from '../systems/CraftingSystem';
 import { EnemySystem } from '../systems/EnemySystem';
@@ -79,6 +80,7 @@ export class Game {
 
   public async init(): Promise<void> {
     applyUiTheme();
+    await preloadRarityStarTexture();
 
     await this.app.init({
       preference: 'webgl',

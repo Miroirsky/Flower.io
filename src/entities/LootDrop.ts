@@ -1,7 +1,12 @@
-import { Container, Graphics } from 'pixi.js';
+import { Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
 import { RARITY_META, type Rarity } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
+import {
+  computeRarityStarAnimation,
+  getRarityStarTexture,
+  preloadRarityStarTexture,
+} from '../rendering/rarityStar';
 import type { Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
@@ -14,6 +19,9 @@ export class LootDrop {
 
   private velocity: Vec2;
   private age = 0;
+  private destroyed = false;
+  private rarityStarSprite: Sprite | null = null;
+  private rarityStarBaseScale = 1;
 
   constructor(
     petalId: PetalTypeId,
@@ -67,9 +75,19 @@ export class LootDrop {
     this.view.visible = true;
     this.view.position.set(screenX, screenY);
     this.view.scale.set((pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * popScale);
+
+    if (this.rarityStarSprite) {
+      const { rotation, pulseScale } = computeRarityStarAnimation(
+        performance.now() * 0.001,
+      );
+      this.rarityStarSprite.rotation = rotation;
+      this.rarityStarSprite.scale.set(this.rarityStarBaseScale * pulseScale);
+    }
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    this.rarityStarSprite = null;
     this.view.destroy({ children: true });
   }
 
@@ -78,6 +96,7 @@ export class LootDrop {
     if (!PETAL_DEFINITIONS[this.petalId] || !RARITY_META[this.rarity]) {
       return false;
     }
+    this.rarityStarSprite = null;
     for (const child of this.view.removeChildren()) {
       child.destroy({ children: true });
     }
@@ -95,10 +114,10 @@ export class LootDrop {
     const border = half * 0.24;
     const cornerRadius = half * 0.28;
 
-    const tile = new Graphics();
+    const tileBg = new Graphics();
 
     // Mini rarity-colored square tile (matching florr.io dropped petal tiles)
-    tile
+    tileBg
       .roundRect(-half, -half, size, size, cornerRadius)
       .fill({ color: rarityMeta.cardBorderHex })
       .roundRect(
@@ -113,12 +132,50 @@ export class LootDrop {
     // Petal ball icon centered inside tile
     const orbOuter = half * 0.48;
     const orbInner = half * 0.34;
-    tile
+    const orb = new Graphics();
+    orb
       .circle(0, 0, orbOuter)
       .fill({ color: petalDef.outlineColor })
       .circle(0, 0, orbInner)
       .fill({ color: petalDef.fillColor });
 
-    this.view.addChild(tile);
+    this.view.addChild(tileBg, orb);
+    this.attachRarityStar(orbOuter, rarityMeta.cardBorderHex);
+  }
+
+  private attachRarityStar(orbOuter: number, tintHex: number): void {
+    const tex = getRarityStarTexture();
+    if (tex) {
+      this.createRarityStarSprite(tex, orbOuter, tintHex);
+      return;
+    }
+
+    void preloadRarityStarTexture().then((loaded) => {
+      if (!loaded || this.destroyed || this.rarityStarSprite) {
+        return;
+      }
+      this.createRarityStarSprite(loaded, orbOuter, tintHex);
+    });
+  }
+
+  private createRarityStarSprite(
+    texture: Texture,
+    orbOuter: number,
+    tintHex: number,
+  ): void {
+    const sprite = new Sprite(texture);
+    sprite.anchor.set(0.5);
+    sprite.tint = tintHex;
+    sprite.alpha = GAME_CONFIG.rarityStar.lootOpacity;
+
+    const texMaxDim = Math.max(texture.width || 1, texture.height || 1);
+    const targetDiameter =
+      orbOuter * 2 * GAME_CONFIG.rarityStar.lootSizeMultiplier;
+    this.rarityStarBaseScale = targetDiameter / texMaxDim;
+    sprite.scale.set(this.rarityStarBaseScale);
+
+    this.rarityStarSprite = sprite;
+    // Place between tileBg (index 0) and petal orb (index 1)
+    this.view.addChildAt(sprite, 1);
   }
 }

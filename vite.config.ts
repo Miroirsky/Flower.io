@@ -171,6 +171,7 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       sourcemap: false,
       cssCodeSplit: false,
+      assetsInlineLimit: 1024 * 1024,
       rollupOptions: {
         input: resolve(__dirname, 'src', targetFileName),
         output: {

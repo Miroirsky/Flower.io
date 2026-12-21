@@ -1,10 +1,16 @@
-import { Container, Graphics } from 'pixi.js';
+import { Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import {
   computePetalDamage,
   PETAL_DEFINITIONS,
   type PetalDefinition,
 } from '../data/petals';
+import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
+import {
+  computeRarityStarAnimation,
+  getRarityStarTexture,
+  preloadRarityStarTexture,
+} from '../rendering/rarityStar';
 import type { InventoryItem } from '../systems/InventoryManager';
 import type { Vec2 } from '../utils/math';
 
@@ -17,8 +23,11 @@ export class Petal {
   public readonly worldPosition: Vec2 = { x: 0, y: 0 };
 
   private alive = true;
+  private destroyed = false;
   private cooldownRemaining = 0;
   private respawnAnimElapsed: number = GAME_CONFIG.petals.respawnPopDuration;
+  private rarityStarSprite: Sprite | null = null;
+  private rarityStarBaseScale = 1;
 
   constructor(item: InventoryItem) {
     this.item = item;
@@ -43,7 +52,40 @@ export class Petal {
       .fill({ color: this.definition.fillColor });
 
     this.view.addChild(body);
+    this.attachRarityStar(outerRadius);
     this.view.visible = false;
+  }
+
+  private attachRarityStar(outerRadius: number): void {
+    const tex = getRarityStarTexture();
+    if (tex) {
+      this.createRarityStarSprite(tex, outerRadius);
+      return;
+    }
+
+    void preloadRarityStarTexture().then((loaded) => {
+      if (!loaded || this.destroyed || this.rarityStarSprite) {
+        return;
+      }
+      this.createRarityStarSprite(loaded, outerRadius);
+    });
+  }
+
+  private createRarityStarSprite(texture: Texture, outerRadius: number): void {
+    const rarityMeta = RARITY_META[this.item.rarity];
+    const sprite = new Sprite(texture);
+    sprite.anchor.set(0.5);
+    sprite.tint = rarityMeta?.cardFillHex ?? 0xffffff;
+    sprite.alpha = GAME_CONFIG.rarityStar.worldOpacity;
+
+    const texMaxDim = Math.max(texture.width || 1, texture.height || 1);
+    const targetDiameter =
+      outerRadius * 2 * GAME_CONFIG.rarityStar.worldSizeMultiplier;
+    this.rarityStarBaseScale = targetDiameter / texMaxDim;
+    sprite.scale.set(this.rarityStarBaseScale);
+
+    this.rarityStarSprite = sprite;
+    this.view.addChildAt(sprite, 0);
   }
 
   public isAlive(): boolean {
@@ -115,9 +157,19 @@ export class Petal {
     this.view.visible = this.alive;
     this.view.position.set(screenX, screenY);
     this.view.scale.set(scale);
+
+    if (this.rarityStarSprite) {
+      const { rotation, pulseScale } = computeRarityStarAnimation(
+        performance.now() * 0.001,
+      );
+      this.rarityStarSprite.rotation = rotation;
+      this.rarityStarSprite.scale.set(this.rarityStarBaseScale * pulseScale);
+    }
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    this.rarityStarSprite = null;
     this.view.destroy({ children: true });
   }
 }

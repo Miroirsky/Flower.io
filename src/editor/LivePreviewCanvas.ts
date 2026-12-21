@@ -8,6 +8,7 @@ import { LootDrop } from '../entities/LootDrop';
 import { Petal } from '../entities/Petal';
 import { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
+import { preloadRarityStarTexture } from '../rendering/rarityStar';
 
 export type PreviewSceneSpec =
   | { kind: 'enemy'; enemyId: EnemyTypeId }
@@ -85,6 +86,7 @@ export class LivePreviewCanvas {
 
   private async boot(): Promise<void> {
     try {
+      await preloadRarityStarTexture();
       await this.app.init({
         width: this.width,
         height: this.height,
