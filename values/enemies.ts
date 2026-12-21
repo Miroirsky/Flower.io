@@ -1,14 +1,14 @@
 // Enemy spawning, despawning, health bar styling, and enemy definitions.
 
 /** Seconds between each spawn attempt. */
-export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.25;
+export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.5;
 
 /** Probability (0 to 1) of spawning an enemy on each attempt. */
-export const ENEMY_SPAWN_CHANCE = 0.5;
+export const ENEMY_SPAWN_CHANCE = 0.05;
 
 /** Min/max distance (world units) outside the visible screen edge for spawns. */
-export const ENEMY_SPAWN_MARGIN_MIN = 1;
-export const ENEMY_SPAWN_MARGIN_MAX = 2;
+export const ENEMY_SPAWN_MARGIN_MIN = 1.8;
+export const ENEMY_SPAWN_MARGIN_MAX = 4.5;
 
 /** Extra distance (world units) beyond the visible screen radius before despawning. */
 export const ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN = 18;
@@ -129,6 +129,52 @@ export const ENEMIES = {
           { petalId: 'custom_petal', rarity: 'rare', quantity: 5 },
           { petalId: 'custom_petal', rarity: 'epic', quantity: 1 },
           { petalId: 'sunflower', rarity: 'epic', quantity: 1 },
+        ],
+      },
+    ],
+  },
+  custom_ant: {
+    name: 'Mite',
+    rarity: 'basic',
+    maxHp: 15,
+    radius: 0.25,
+    bodyColor: '#dd8c69',
+    outlineColor: '#c27756',
+    outlineWidth: 0.15,
+    mandibleColor: '#9b4622',
+    abdomen: {
+      offsetFactor: 1.2,
+      radiusFactor: 1.4,
+    },
+    wanderSpeedMin: 0.1,
+    wanderSpeedMax: 0.25,
+    wanderDurationMin: 1.4,
+    wanderDurationMax: 3,
+    idleDurationMin: 1,
+    idleDurationMax: 2.6,
+    lootTables: [
+      {
+        chance: 0.5,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'common', quantity: 1 },
+          { petalId: 'rose', rarity: 'basic', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'common', quantity: 2 },
+          { petalId: 'sunflower', rarity: 'basic', quantity: 2 },
+        ],
+      },
+      {
+        chance: 0.01,
+        rewards: [
+          { petalId: 'rose', rarity: 'rare', quantity: 1 },
+          { petalId: 'custom_petal', rarity: 'epic', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.1,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'basic', quantity: 10 },
+          { petalId: 'rose', rarity: 'basic', quantity: 10 },
+          { petalId: 'custom_petal', rarity: 'basic', quantity: 10 },
         ],
       },
     ],
