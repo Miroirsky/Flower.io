@@ -1,8 +1,19 @@
 import { Container } from 'pixi.js';
+import type { Enemy } from '../entities/Enemy';
 import { Petal } from '../entities/Petal';
 import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import type { InventoryManager } from './InventoryManager';
+
+const SUNFLOWER_PETAL_ID = 'sunflower';
+/** Max distance (world units) from a Sunflower's orbit slot to detect enemies. */
+const SUNFLOWER_DETECTION_RADIUS = 2.5;
+/** Max distance (world units) a Sunflower can deviate from its orbit slot toward a target. */
+const SUNFLOWER_MAX_OFFSET = 2.2;
+/** Exponential smoothing rate when steering toward a targeted enemy. */
+const SUNFLOWER_CHASE_SMOOTHING = 7.5;
+/** Exponential smoothing rate when returning to the normal orbit slot. */
+const SUNFLOWER_RETURN_SMOOTHING = 5.5;
 
 export interface PetalSlotCooldownState {
   readonly slotIndex: number;
@@ -32,6 +43,7 @@ export class PetalSystem {
 
   public update(
     player: Player,
+    enemies: readonly Enemy[],
     deltaTime: number,
     centerX: number,
     centerY: number,
@@ -59,9 +71,26 @@ export class PetalSystem {
       petal.update(deltaTime);
 
       const angle = this.orbitAngle + i * angleStep;
-      const currentRadius = orbitRadius * petal.getSpawnProgress();
-      const worldX = player.position.x + Math.cos(angle) * currentRadius;
-      const worldY = player.position.y + Math.sin(angle) * currentRadius;
+      const spawnProgress = petal.getSpawnProgress();
+      const currentRadius = orbitRadius * spawnProgress;
+      const orbitX = player.position.x + Math.cos(angle) * currentRadius;
+      const orbitY = player.position.y + Math.sin(angle) * currentRadius;
+
+      let worldX = orbitX;
+      let worldY = orbitY;
+
+      if (petal.definition.id === SUNFLOWER_PETAL_ID && petal.isAlive()) {
+        const offset = this.updateSunflowerTargeting(
+          petal,
+          orbitX,
+          orbitY,
+          spawnProgress,
+          enemies,
+          deltaTime,
+        );
+        worldX += offset.x;
+        worldY += offset.y;
+      }
 
       petal.setWorldPosition(worldX, worldY);
       petal.syncVisuals(
@@ -126,6 +155,76 @@ export class PetalSystem {
       this.slots[i] = null;
     }
     this.syncSlotsFromInventory();
+  }
+
+  private updateSunflowerTargeting(
+    petal: Petal,
+    orbitX: number,
+    orbitY: number,
+    spawnProgress: number,
+    enemies: readonly Enemy[],
+    deltaTime: number,
+  ): { x: number; y: number } {
+    const prevOffset = petal.getTargetOffset();
+    const currentX = orbitX + prevOffset.x;
+    const currentY = orbitY + prevOffset.y;
+
+    const detectionRadiusSq = SUNFLOWER_DETECTION_RADIUS * SUNFLOWER_DETECTION_RADIUS;
+    let closestEnemy: Enemy | null = null;
+    let closestDistSq = Infinity;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const enemy = enemies[i];
+      if (!enemy.isAlive()) {
+        continue;
+      }
+
+      // Only consider enemies within the Sunflower's limited detection radius around its orbit slot
+      const odx = enemy.position.x - orbitX;
+      const ody = enemy.position.y - orbitY;
+      if (odx * odx + ody * ody > detectionRadiusSq) {
+        continue;
+      }
+
+      // Prioritize the closest enemy to the Sunflower
+      const pdx = enemy.position.x - currentX;
+      const pdy = enemy.position.y - currentY;
+      const distSq = pdx * pdx + pdy * pdy;
+      if (distSq < closestDistSq) {
+        closestDistSq = distSq;
+        closestEnemy = enemy;
+      }
+    }
+
+    let desiredX = 0;
+    let desiredY = 0;
+    let smoothing = SUNFLOWER_RETURN_SMOOTHING;
+
+    if (closestEnemy) {
+      let dx = closestEnemy.position.x - orbitX;
+      let dy = closestEnemy.position.y - orbitY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > SUNFLOWER_MAX_OFFSET) {
+        const scale = SUNFLOWER_MAX_OFFSET / dist;
+        dx *= scale;
+        dy *= scale;
+      }
+      desiredX = dx * spawnProgress;
+      desiredY = dy * spawnProgress;
+      smoothing = SUNFLOWER_CHASE_SMOOTHING;
+    }
+
+    const alpha = 1 - Math.exp(-smoothing * Math.max(deltaTime, 0));
+    let nextX = prevOffset.x + (desiredX - prevOffset.x) * alpha;
+    let nextY = prevOffset.y + (desiredY - prevOffset.y) * alpha;
+
+    if (!closestEnemy && nextX * nextX + nextY * nextY < 1e-6) {
+      nextX = 0;
+      nextY = 0;
+    }
+
+    petal.setTargetOffset(nextX, nextY);
+    return { x: nextX, y: nextY };
   }
 
   private syncSlotsFromInventory(): void {

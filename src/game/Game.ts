@@ -482,6 +482,7 @@ export class Game {
     // Update orbiting petals, resolve petal-enemy combat, update enemies/loot, and sync HUD cooldowns
     this.petalSystem.update(
       this.player,
+      this.enemySystem.getEnemies(),
       deltaTime,
       centerX,
       centerY,

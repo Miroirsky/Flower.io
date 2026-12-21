@@ -22,6 +22,7 @@ export class Petal {
   public readonly definition: PetalDefinition;
   public readonly worldPosition: Vec2 = { x: 0, y: 0 };
 
+  private readonly targetOffset: Vec2 = { x: 0, y: 0 };
   private alive = true;
   private destroyed = false;
   private cooldownRemaining = 0;
@@ -123,6 +124,8 @@ export class Petal {
     }
     this.alive = false;
     this.cooldownRemaining = this.definition.cooldown;
+    this.targetOffset.x = 0;
+    this.targetOffset.y = 0;
     this.view.visible = false;
   }
 
@@ -134,6 +137,8 @@ export class Petal {
         this.cooldownRemaining = 0;
         this.alive = true;
         this.respawnAnimElapsed = 0;
+        this.targetOffset.x = 0;
+        this.targetOffset.y = 0;
         this.view.visible = true;
       }
     } else if (this.respawnAnimElapsed < popDuration) {
@@ -142,6 +147,15 @@ export class Petal {
         popDuration,
       );
     }
+  }
+
+  public getTargetOffset(): Readonly<Vec2> {
+    return this.targetOffset;
+  }
+
+  public setTargetOffset(x: number, y: number): void {
+    this.targetOffset.x = x;
+    this.targetOffset.y = y;
   }
 
   public setWorldPosition(x: number, y: number): void {
