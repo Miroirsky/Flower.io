@@ -25,6 +25,9 @@ export const UI_SETTINGS_TITLE = 'Settings';
 export const UI_SETTINGS_TAB_SAVES = 'Saves';
 export const UI_SETTINGS_TAB_MOVEMENTS = 'Movements';
 
+export const UI_MAP_TOGGLE_KEY = 'Tab';
+export const UI_MAP_TITLE = 'Map';
+
 /** Pointer movement distance (pixels) before a click becomes a petal drag. */
 export const UI_DRAG_THRESHOLD_PX = 4;
 

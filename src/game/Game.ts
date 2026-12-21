@@ -23,6 +23,7 @@ import { applyUiTheme } from '../ui/applyUiTheme';
 import { CraftUI } from '../ui/CraftUI';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
+import { MapUI } from '../ui/MapUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
 import { PetalTooltipUI } from '../ui/PetalTooltipUI';
 import { SettingsUI } from '../ui/SettingsUI';
@@ -67,6 +68,7 @@ export class Game {
   private inventoryUI: InventoryUI | null = null;
   private craftUI: CraftUI | null = null;
   private settingsUI: SettingsUI | null = null;
+  private mapUI: MapUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
   private petalTooltipUI: PetalTooltipUI | null = null;
   private dragDropController: DragDropController | null = null;
@@ -223,6 +225,8 @@ export class Game {
       onResetData: () => this.resetGameData(),
     });
 
+    this.mapUI = new MapUI(this.hudLayer);
+
     this.petalBarUI = new PetalBarUI(this.hudLayer, this.inventoryManager, {
       onSlotHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -302,6 +306,7 @@ export class Game {
     this.petalBarUI?.refresh();
     this.inventoryUI?.refresh();
     this.craftUI?.refresh();
+    this.mapUI?.refresh();
     this.petalTooltipUI?.invalidateCache();
   }
 
@@ -315,6 +320,7 @@ export class Game {
     this.dragDropController?.destroy();
     this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
+    this.mapUI?.destroy();
     this.settingsUI?.destroy();
     this.craftUI?.destroy();
     this.inventoryUI?.destroy();
@@ -490,6 +496,7 @@ export class Game {
       this.pixelsPerWorldUnit,
     );
     this.petalBarUI.updateCooldowns(this.petalSystem.getSlotCooldownStates());
+    this.mapUI?.update(this.player.position.x, this.player.position.y);
   };
 
   private isMenuOpen(): boolean {
