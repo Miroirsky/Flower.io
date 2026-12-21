@@ -66,9 +66,9 @@ export class SaveSystem {
   private readonly version: number;
   private cachedSettings: SavedSettings | undefined;
 
-  constructor() {
+  constructor(storageKey: string = GAME_CONFIG.save.storageKey) {
     this.enabled = GAME_CONFIG.save.enabled;
-    this.storageKey = GAME_CONFIG.save.storageKey;
+    this.storageKey = storageKey;
     this.version = GAME_CONFIG.save.version;
   }
 

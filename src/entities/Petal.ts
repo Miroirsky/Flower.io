@@ -22,7 +22,9 @@ export class Petal {
 
   constructor(item: InventoryItem) {
     this.item = item;
-    this.definition = PETAL_DEFINITIONS[item.petalId];
+    this.definition =
+      PETAL_DEFINITIONS[item.petalId] ??
+      Object.values(PETAL_DEFINITIONS)[0];
     this.view = new Container();
 
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;

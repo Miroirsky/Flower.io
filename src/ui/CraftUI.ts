@@ -403,6 +403,11 @@ export class CraftUI {
     this.panel.remove();
   }
 
+  /** Re-renders crafting slots, success chance, and collection after config edits. */
+  public refresh(): void {
+    this.render();
+  }
+
   private render(): void {
     this.options.onCardHoverEnd?.();
     this.renderSlots();

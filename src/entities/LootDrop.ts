@@ -73,6 +73,18 @@ export class LootDrop {
     this.view.destroy({ children: true });
   }
 
+  /** Rebuilds loot tile graphics from live PETAL_DEFINITIONS and RARITY_META. */
+  public refreshVisuals(): boolean {
+    if (!PETAL_DEFINITIONS[this.petalId] || !RARITY_META[this.rarity]) {
+      return false;
+    }
+    for (const child of this.view.removeChildren()) {
+      child.destroy({ children: true });
+    }
+    this.buildVisuals();
+    return true;
+  }
+
   private buildVisuals(): void {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const petalDef = PETAL_DEFINITIONS[this.petalId];

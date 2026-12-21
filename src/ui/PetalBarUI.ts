@@ -207,6 +207,14 @@ export class PetalBarUI {
     this.barElement.remove();
   }
 
+  /** Forces a full re-render of all equipped petal slots (e.g. after Creative Mode edits). */
+  public refresh(): void {
+    for (const ref of this.slots) {
+      ref.lastRenderedInstanceId = null;
+    }
+    this.renderSlots();
+  }
+
   private renderSlots(): void {
     const equipped = this.inventory.getEquippedSlots();
 

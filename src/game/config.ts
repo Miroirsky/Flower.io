@@ -49,6 +49,7 @@ import {
   PLAYER_OUTLINE_WIDTH,
 } from '../../values/player';
 import {
+  EDITOR_SAVE_STORAGE_KEY,
   SAVE_ENABLED,
   SAVE_STORAGE_KEY,
   SAVE_VERSION,
@@ -132,13 +133,13 @@ export const GAME_CONFIG = {
     }[],
   },
   enemies: {
-    spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL,
-    spawnChance: ENEMY_SPAWN_CHANCE,
-    spawnMarginMin: ENEMY_SPAWN_MARGIN_MIN,
-    spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX,
-    despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
-    hitFlashDuration: ENEMY_HIT_FLASH_DURATION,
-    turnSmoothing: ENEMY_TURN_SMOOTHING,
+    spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL as number,
+    spawnChance: ENEMY_SPAWN_CHANCE as number,
+    spawnMarginMin: ENEMY_SPAWN_MARGIN_MIN as number,
+    spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX as number,
+    despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN as number,
+    hitFlashDuration: ENEMY_HIT_FLASH_DURATION as number,
+    turnSmoothing: ENEMY_TURN_SMOOTHING as number,
     hpBarWidth: ENEMY_HP_BAR_WIDTH,
     hpBarHeight: ENEMY_HP_BAR_HEIGHT,
     hpBarBorder: ENEMY_HP_BAR_BORDER,
@@ -159,6 +160,30 @@ export const GAME_CONFIG = {
   save: {
     enabled: SAVE_ENABLED,
     storageKey: SAVE_STORAGE_KEY,
+    editorStorageKey: EDITOR_SAVE_STORAGE_KEY,
     version: SAVE_VERSION,
   },
-} as const;
+};
+
+export interface EditableEnemySpawnConfig {
+  spawnAttemptInterval: number;
+  spawnChance: number;
+  spawnMarginMin: number;
+  spawnMarginMax: number;
+  despawnBufferBeyondScreen: number;
+}
+
+/** Updates live enemy spawning parameters in-place (used by configStore). */
+export function applyEnemySpawnConfig(next: EditableEnemySpawnConfig): void {
+  GAME_CONFIG.enemies.spawnAttemptInterval = Math.max(0.05, next.spawnAttemptInterval);
+  GAME_CONFIG.enemies.spawnChance = Math.max(0, Math.min(1, next.spawnChance));
+  GAME_CONFIG.enemies.spawnMarginMin = Math.max(0, next.spawnMarginMin);
+  GAME_CONFIG.enemies.spawnMarginMax = Math.max(
+    GAME_CONFIG.enemies.spawnMarginMin,
+    next.spawnMarginMax,
+  );
+  GAME_CONFIG.enemies.despawnBufferBeyondScreen = Math.max(
+    1,
+    next.despawnBufferBeyondScreen,
+  );
+}

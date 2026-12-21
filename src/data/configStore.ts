@@ -1,0 +1,655 @@
+import {
+  ENEMIES,
+  ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
+  ENEMY_SPAWN_ATTEMPT_INTERVAL,
+  ENEMY_SPAWN_CHANCE,
+  ENEMY_SPAWN_MARGIN_MAX,
+  ENEMY_SPAWN_MARGIN_MIN,
+} from '../../values/enemies';
+import { MAP_ENEMY_SPAWN_WEIGHTS } from '../../values/map';
+import { PETALS } from '../../values/petals';
+import {
+  DEFAULT_PETAL_RARITY as DEFAULT_RARITY_VALUE,
+  RARITIES,
+  RARITY_PROGRESSION as RARITY_PROGRESSION_VALUE,
+} from '../../values/rarities';
+import {
+  applyEnemySpawnConfig,
+  type EditableEnemySpawnConfig,
+} from '../game/config';
+import {
+  applyEnemiesConfig,
+  type EditableEnemyConfig,
+  type EditableLootDropRule,
+} from './enemies';
+import { applyMapWeightsConfig } from './map';
+import { applyPetalsConfig, type EditablePetalConfig } from './petals';
+import {
+  applyRaritiesConfig,
+  type EditableRarityConfig,
+} from './rarities';
+
+export const SAVED_CONFIG_STORAGE_KEY = 'flower_io_saved_config_v1';
+export const EDITOR_DRAFT_STORAGE_KEY = 'flower_io_editor_draft_v1';
+
+export type GameMode = 'normal' | 'creative';
+
+export interface GameConfigSnapshot {
+  version: number;
+  rarities: {
+    defaultRarity: string;
+    progression: string[];
+    items: Record<string, EditableRarityConfig>;
+  };
+  petals: Record<string, EditablePetalConfig>;
+  enemies: Record<string, EditableEnemyConfig>;
+  spawning: EditableEnemySpawnConfig & {
+    weights: Record<string, number>;
+  };
+}
+
+export type ConfigChangeListener = () => void;
+
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toFiniteNumber(value: unknown, fallback: number, min = -Infinity, max = Infinity): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+function toColorHex(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+function toNonEmptyString(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/** Builds a clean snapshot from the compiled values/*.ts source files. */
+export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
+  const raritiesItems: Record<string, EditableRarityConfig> = {};
+  for (const [id, raw] of Object.entries(RARITIES)) {
+    raritiesItems[id] = {
+      label: raw.label,
+      damageMultiplier: raw.damageMultiplier,
+      craftSuccessChance: raw.craftSuccessChance,
+      cardFill: raw.cardFill,
+      cardBorder: raw.cardBorder,
+      textColor: raw.textColor,
+    };
+  }
+
+  const petals: Record<string, EditablePetalConfig> = {};
+  for (const [id, raw] of Object.entries(PETALS)) {
+    petals[id] = {
+      name: raw.name,
+      damage: raw.damage,
+      cooldown: raw.cooldown,
+      radius: raw.radius,
+      fillColor: raw.fillColor,
+      outlineColor: raw.outlineColor,
+      outlineWidth: raw.outlineWidth,
+      tip: raw.tip,
+      description: raw.description,
+    };
+  }
+
+  const enemies: Record<string, EditableEnemyConfig> = {};
+  for (const [id, raw] of Object.entries(ENEMIES)) {
+    const rawWithAbdomen = raw as typeof raw & {
+      abdomen?: { offsetFactor: number; radiusFactor: number };
+    };
+    enemies[id] = {
+      name: raw.name,
+      rarity: raw.rarity,
+      maxHp: raw.maxHp,
+      radius: raw.radius,
+      bodyColor: raw.bodyColor,
+      outlineColor: raw.outlineColor,
+      outlineWidth: raw.outlineWidth,
+      mandibleColor: raw.mandibleColor,
+      ...(rawWithAbdomen.abdomen
+        ? {
+            abdomen: {
+              offsetFactor: rawWithAbdomen.abdomen.offsetFactor,
+              radiusFactor: rawWithAbdomen.abdomen.radiusFactor,
+            },
+          }
+        : {}),
+      wanderSpeedMin: raw.wanderSpeedMin,
+      wanderSpeedMax: raw.wanderSpeedMax,
+      wanderDurationMin: raw.wanderDurationMin,
+      wanderDurationMax: raw.wanderDurationMax,
+      idleDurationMin: raw.idleDurationMin,
+      idleDurationMax: raw.idleDurationMax,
+      lootTable: raw.lootTable.map((rule) => {
+        const ruleWithQty = rule as typeof rule & { quantity?: number };
+        return {
+          petalId: rule.petalId,
+          rarity: rule.rarity,
+          chance: rule.chance,
+          quantity: Math.max(1, Math.floor(ruleWithQty.quantity ?? 1)),
+        };
+      }),
+    };
+  }
+
+  const weights: Record<string, number> = {};
+  for (const [id, w] of Object.entries(MAP_ENEMY_SPAWN_WEIGHTS)) {
+    weights[id] = w;
+  }
+  for (const id of Object.keys(enemies)) {
+    if (!Object.prototype.hasOwnProperty.call(weights, id)) {
+      weights[id] = 0;
+    }
+  }
+
+  return {
+    version: 1,
+    rarities: {
+      defaultRarity: DEFAULT_RARITY_VALUE,
+      progression: [...RARITY_PROGRESSION_VALUE],
+      items: raritiesItems,
+    },
+    petals,
+    enemies,
+    spawning: {
+      spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL,
+      spawnChance: ENEMY_SPAWN_CHANCE,
+      spawnMarginMin: ENEMY_SPAWN_MARGIN_MIN,
+      spawnMarginMax: ENEMY_SPAWN_MARGIN_MAX,
+      despawnBufferBeyondScreen: ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
+      weights,
+    },
+  };
+}
+
+/** Validates and normalizes an untrusted JSON object into a complete GameConfigSnapshot. */
+export function sanitizeConfigSnapshot(
+  raw: unknown,
+  fallback: GameConfigSnapshot = buildRepoDefaultSnapshot(),
+): GameConfigSnapshot | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const base = deepClone(fallback);
+
+  // 1. Rarities
+  const rawRarities = isPlainObject(raw.rarities) ? raw.rarities : null;
+  const rawRarityItems =
+    rawRarities && isPlainObject(rawRarities.items) ? rawRarities.items : null;
+
+  const items: Record<string, EditableRarityConfig> = {};
+  if (rawRarityItems && Object.keys(rawRarityItems).length > 0) {
+    for (const [id, entry] of Object.entries(rawRarityItems)) {
+      if (!isPlainObject(entry)) continue;
+      const safeId = id.trim();
+      if (!safeId) continue;
+      const def = base.rarities.items[safeId] ?? {
+        label: safeId,
+        damageMultiplier: 1,
+        craftSuccessChance: 0.5,
+        cardFill: '#cccccc',
+        cardBorder: '#888888',
+        textColor: '#ffffff',
+      };
+      items[safeId] = {
+        label: toNonEmptyString(entry.label, def.label),
+        damageMultiplier: toFiniteNumber(entry.damageMultiplier, def.damageMultiplier, 0.01, 10000),
+        craftSuccessChance: toFiniteNumber(entry.craftSuccessChance, def.craftSuccessChance, 0, 1),
+        cardFill: toColorHex(entry.cardFill, def.cardFill),
+        cardBorder: toColorHex(entry.cardBorder, def.cardBorder),
+        textColor: toColorHex(entry.textColor, def.textColor),
+      };
+    }
+  }
+  const finalRarityItems =
+    Object.keys(items).length > 0 ? items : base.rarities.items;
+
+  const rawProg =
+    rawRarities && Array.isArray(rawRarities.progression)
+      ? rawRarities.progression.filter(
+          (id): id is string =>
+            typeof id === 'string' &&
+            Object.prototype.hasOwnProperty.call(finalRarityItems, id),
+        )
+      : [];
+  const progression: string[] = [];
+  for (const id of rawProg) {
+    if (!progression.includes(id)) progression.push(id);
+  }
+  for (const id of Object.keys(finalRarityItems)) {
+    if (!progression.includes(id)) progression.push(id);
+  }
+
+  const rawDefaultRarity =
+    rawRarities && typeof rawRarities.defaultRarity === 'string'
+      ? rawRarities.defaultRarity
+      : base.rarities.defaultRarity;
+  const defaultRarity = Object.prototype.hasOwnProperty.call(
+    finalRarityItems,
+    rawDefaultRarity,
+  )
+    ? rawDefaultRarity
+    : (progression[0] ?? 'basic');
+
+  // 2. Petals
+  const rawPetals = isPlainObject(raw.petals) ? raw.petals : null;
+  const petals: Record<string, EditablePetalConfig> = {};
+  if (rawPetals && Object.keys(rawPetals).length > 0) {
+    for (const [id, entry] of Object.entries(rawPetals)) {
+      if (!isPlainObject(entry)) continue;
+      const safeId = id.trim();
+      if (!safeId) continue;
+      const def = base.petals[safeId] ?? {
+        name: safeId,
+        damage: 1,
+        cooldown: 1,
+        radius: 0.22,
+        fillColor: '#ffdf3b',
+        outlineColor: '#cbb12d',
+        outlineWidth: 0.055,
+        tip: 'A custom flower petal.',
+        description: 'A newly discovered flower petal.',
+      };
+      petals[safeId] = {
+        name: toNonEmptyString(entry.name, def.name),
+        damage: toFiniteNumber(entry.damage, def.damage, 0, 100000),
+        cooldown: toFiniteNumber(entry.cooldown, def.cooldown, 0.05, 120),
+        radius: toFiniteNumber(entry.radius, def.radius, 0.05, 2.5),
+        fillColor: toColorHex(entry.fillColor, def.fillColor),
+        outlineColor: toColorHex(entry.outlineColor, def.outlineColor),
+        outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.005, 1),
+        tip: typeof entry.tip === 'string' ? entry.tip : def.tip,
+        description:
+          typeof entry.description === 'string' ? entry.description : def.description,
+      };
+    }
+  }
+  const finalPetals = Object.keys(petals).length > 0 ? petals : base.petals;
+  const firstPetalId = Object.keys(finalPetals)[0] ?? 'sunflower';
+
+  // 3. Enemies
+  const rawEnemies = isPlainObject(raw.enemies) ? raw.enemies : null;
+  const enemies: Record<string, EditableEnemyConfig> = {};
+  if (rawEnemies && Object.keys(rawEnemies).length > 0) {
+    for (const [id, entry] of Object.entries(rawEnemies)) {
+      if (!isPlainObject(entry)) continue;
+      const safeId = id.trim();
+      if (!safeId) continue;
+      const def = base.enemies[safeId] ?? {
+        name: safeId,
+        rarity: defaultRarity,
+        maxHp: 10,
+        radius: 0.45,
+        bodyColor: '#575757',
+        outlineColor: '#3b3b3b',
+        outlineWidth: 0.14,
+        mandibleColor: '#242424',
+        wanderSpeedMin: 0.45,
+        wanderSpeedMax: 0.85,
+        wanderDurationMin: 1.4,
+        wanderDurationMax: 3.0,
+        idleDurationMin: 1.0,
+        idleDurationMax: 2.6,
+        lootTable: [],
+      };
+      const rawRarity =
+        typeof entry.rarity === 'string' &&
+        Object.prototype.hasOwnProperty.call(finalRarityItems, entry.rarity)
+          ? entry.rarity
+          : Object.prototype.hasOwnProperty.call(finalRarityItems, def.rarity)
+            ? def.rarity
+            : defaultRarity;
+
+      const rawAbdomen = isPlainObject(entry.abdomen) ? entry.abdomen : null;
+      const abdomen = rawAbdomen
+        ? {
+            offsetFactor: toFiniteNumber(rawAbdomen.offsetFactor, 0.66, 0.1, 2.5),
+            radiusFactor: toFiniteNumber(rawAbdomen.radiusFactor, 0.76, 0.2, 2.0),
+          }
+        : undefined;
+
+      const lootTable: EditableLootDropRule[] = [];
+      if (Array.isArray(entry.lootTable)) {
+        for (const rawRule of entry.lootTable) {
+          if (!isPlainObject(rawRule)) continue;
+          const petalId =
+            typeof rawRule.petalId === 'string' &&
+            Object.prototype.hasOwnProperty.call(finalPetals, rawRule.petalId)
+              ? rawRule.petalId
+              : firstPetalId;
+          const rarity =
+            typeof rawRule.rarity === 'string' &&
+            Object.prototype.hasOwnProperty.call(finalRarityItems, rawRule.rarity)
+              ? rawRule.rarity
+              : defaultRarity;
+          lootTable.push({
+            petalId,
+            rarity,
+            chance: toFiniteNumber(rawRule.chance, 0.25, 0, 1),
+            quantity: Math.round(toFiniteNumber(rawRule.quantity, 1, 1, 99)),
+          });
+        }
+      }
+
+      const wanderSpeedMin = toFiniteNumber(entry.wanderSpeedMin, def.wanderSpeedMin, 0, 30);
+      const wanderSpeedMax = Math.max(
+        wanderSpeedMin,
+        toFiniteNumber(entry.wanderSpeedMax, def.wanderSpeedMax, 0, 30),
+      );
+      const wanderDurationMin = toFiniteNumber(
+        entry.wanderDurationMin,
+        def.wanderDurationMin,
+        0.1,
+        30,
+      );
+      const wanderDurationMax = Math.max(
+        wanderDurationMin,
+        toFiniteNumber(entry.wanderDurationMax, def.wanderDurationMax, 0.1, 30),
+      );
+      const idleDurationMin = toFiniteNumber(entry.idleDurationMin, def.idleDurationMin, 0, 30);
+      const idleDurationMax = Math.max(
+        idleDurationMin,
+        toFiniteNumber(entry.idleDurationMax, def.idleDurationMax, 0, 30),
+      );
+
+      enemies[safeId] = {
+        name: toNonEmptyString(entry.name, def.name),
+        rarity: rawRarity,
+        maxHp: toFiniteNumber(entry.maxHp, def.maxHp, 0.5, 1000000),
+        radius: toFiniteNumber(entry.radius, def.radius, 0.12, 4),
+        bodyColor: toColorHex(entry.bodyColor, def.bodyColor),
+        outlineColor: toColorHex(entry.outlineColor, def.outlineColor),
+        outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.01, 1.5),
+        mandibleColor: toColorHex(entry.mandibleColor, def.mandibleColor),
+        ...(abdomen ? { abdomen } : {}),
+        wanderSpeedMin,
+        wanderSpeedMax,
+        wanderDurationMin,
+        wanderDurationMax,
+        idleDurationMin,
+        idleDurationMax,
+        lootTable,
+      };
+    }
+  }
+  const finalEnemies = Object.keys(enemies).length > 0 ? enemies : base.enemies;
+
+  // 4. Spawning & Weights
+  const rawSpawning = isPlainObject(raw.spawning) ? raw.spawning : null;
+  const rawWeights =
+    rawSpawning && isPlainObject(rawSpawning.weights) ? rawSpawning.weights : {};
+  const weights: Record<string, number> = {};
+  for (const enemyId of Object.keys(finalEnemies)) {
+    const fallbackWeight = base.spawning.weights[enemyId] ?? 0;
+    weights[enemyId] = toFiniteNumber(rawWeights[enemyId], fallbackWeight, 0, 100000);
+  }
+
+  const spawnMarginMin = toFiniteNumber(
+    rawSpawning?.spawnMarginMin,
+    base.spawning.spawnMarginMin,
+    0,
+    50,
+  );
+  const spawnMarginMax = Math.max(
+    spawnMarginMin,
+    toFiniteNumber(rawSpawning?.spawnMarginMax, base.spawning.spawnMarginMax, 0, 80),
+  );
+
+  return {
+    version: 1,
+    rarities: {
+      defaultRarity,
+      progression,
+      items: finalRarityItems,
+    },
+    petals: finalPetals,
+    enemies: finalEnemies,
+    spawning: {
+      spawnAttemptInterval: toFiniteNumber(
+        rawSpawning?.spawnAttemptInterval,
+        base.spawning.spawnAttemptInterval,
+        0.05,
+        60,
+      ),
+      spawnChance: toFiniteNumber(
+        rawSpawning?.spawnChance,
+        base.spawning.spawnChance,
+        0,
+        1,
+      ),
+      spawnMarginMin,
+      spawnMarginMax,
+      despawnBufferBeyondScreen: toFiniteNumber(
+        rawSpawning?.despawnBufferBeyondScreen,
+        base.spawning.despawnBufferBeyondScreen,
+        2,
+        200,
+      ),
+      weights,
+    },
+  };
+}
+
+function readStorageJson(key: string): unknown {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageJson(key: string, value: unknown): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return false;
+    }
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeStorageKey(key: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+function applySnapshotToGameRegistries(snapshot: GameConfigSnapshot): void {
+  applyRaritiesConfig(snapshot.rarities);
+  applyPetalsConfig(snapshot.petals);
+  applyEnemiesConfig(snapshot.enemies);
+  applyMapWeightsConfig(snapshot.spawning.weights);
+  applyEnemySpawnConfig(snapshot.spawning);
+}
+
+class ConfigStore {
+  private readonly repoDefaults: GameConfigSnapshot;
+  private savedSnapshot: GameConfigSnapshot;
+  private draftSnapshot: GameConfigSnapshot;
+  private mode: GameMode = 'normal';
+  private initialized = false;
+  private readonly listeners = new Set<ConfigChangeListener>();
+
+  constructor() {
+    this.repoDefaults = buildRepoDefaultSnapshot();
+    this.savedSnapshot = deepClone(this.repoDefaults);
+    this.draftSnapshot = deepClone(this.repoDefaults);
+  }
+
+  /**
+   * Initializes runtime configuration for either 'normal' (index.html) or 'creative' (editor.html).
+   * - Normal mode ONLY reads saved configuration (never editor drafts).
+   * - Creative mode loads saved configuration as baseline + separate draft if present,
+   *   applying the draft immediately to the live Creative Mode game.
+   */
+  public init(mode: GameMode): void {
+    this.mode = mode;
+
+    const storedSaved = sanitizeConfigSnapshot(
+      readStorageJson(SAVED_CONFIG_STORAGE_KEY),
+      this.repoDefaults,
+    );
+    this.savedSnapshot = storedSaved ?? deepClone(this.repoDefaults);
+
+    if (mode === 'creative') {
+      const storedDraft = sanitizeConfigSnapshot(
+        readStorageJson(EDITOR_DRAFT_STORAGE_KEY),
+        this.savedSnapshot,
+      );
+      this.draftSnapshot = storedDraft ?? deepClone(this.savedSnapshot);
+      applySnapshotToGameRegistries(this.draftSnapshot);
+    } else {
+      this.draftSnapshot = deepClone(this.savedSnapshot);
+      applySnapshotToGameRegistries(this.savedSnapshot);
+    }
+
+    this.initialized = true;
+    this.notify();
+  }
+
+  public isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  public getMode(): GameMode {
+    return this.mode;
+  }
+
+  public getRepoDefaults(): GameConfigSnapshot {
+    return deepClone(this.repoDefaults);
+  }
+
+  public getSavedSnapshot(): GameConfigSnapshot {
+    return deepClone(this.savedSnapshot);
+  }
+
+  public getDraftSnapshot(): GameConfigSnapshot {
+    return deepClone(this.draftSnapshot);
+  }
+
+  public hasUnsavedChanges(): boolean {
+    return JSON.stringify(this.draftSnapshot) !== JSON.stringify(this.savedSnapshot);
+  }
+
+  public subscribe(listener: ConfigChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /**
+   * Modifies ONLY the Creative Mode draft and applies it immediately to the live Creative Mode game.
+   * Saved configuration (used by the normal game) is never touched until commitDraftToSaved() is called.
+   */
+  public updateDraft(mutator: (draft: GameConfigSnapshot) => void): void {
+    const next = deepClone(this.draftSnapshot);
+    mutator(next);
+    const sanitized = sanitizeConfigSnapshot(next, this.savedSnapshot);
+    if (!sanitized) {
+      return;
+    }
+
+    this.draftSnapshot = sanitized;
+    writeStorageJson(EDITOR_DRAFT_STORAGE_KEY, this.draftSnapshot);
+
+    if (this.mode === 'creative') {
+      applySnapshotToGameRegistries(this.draftSnapshot);
+    }
+
+    this.notify();
+  }
+
+  /**
+   * Commits the current draft to the Saved Configuration so the normal game uses it.
+   * Returns a clean clone of the saved snapshot (ready to write/export to values/*.ts).
+   */
+  public commitDraftToSaved(): GameConfigSnapshot {
+    this.savedSnapshot = deepClone(this.draftSnapshot);
+    writeStorageJson(SAVED_CONFIG_STORAGE_KEY, this.savedSnapshot);
+    removeStorageKey(EDITOR_DRAFT_STORAGE_KEY);
+    applySnapshotToGameRegistries(this.savedSnapshot);
+    this.notify();
+    return deepClone(this.savedSnapshot);
+  }
+
+  /** Reverts all unsaved draft changes back to the last saved configuration. */
+  public discardDraft(): void {
+    this.draftSnapshot = deepClone(this.savedSnapshot);
+    removeStorageKey(EDITOR_DRAFT_STORAGE_KEY);
+    applySnapshotToGameRegistries(this.draftSnapshot);
+    this.notify();
+  }
+
+  /** Loads built-in repository defaults into the draft (does not overwrite saved until Save is clicked). */
+  public resetDraftToRepoDefaults(): void {
+    this.draftSnapshot = deepClone(this.repoDefaults);
+    writeStorageJson(EDITOR_DRAFT_STORAGE_KEY, this.draftSnapshot);
+    if (this.mode === 'creative') {
+      applySnapshotToGameRegistries(this.draftSnapshot);
+    }
+    this.notify();
+  }
+
+  /** Imports a JSON configuration into the Creative Mode draft (never overwrites saved until Save). */
+  public importDraftFromJson(
+    rawJson: string,
+  ): { ok: true } | { ok: false; error: string } {
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      const sanitized = sanitizeConfigSnapshot(parsed, this.repoDefaults);
+      if (!sanitized) {
+        return { ok: false, error: 'Invalid configuration JSON structure.' };
+      }
+      this.draftSnapshot = sanitized;
+      writeStorageJson(EDITOR_DRAFT_STORAGE_KEY, this.draftSnapshot);
+      if (this.mode === 'creative') {
+        applySnapshotToGameRegistries(this.draftSnapshot);
+      }
+      this.notify();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to parse JSON.',
+      };
+    }
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+export const configStore = new ConfigStore();

@@ -145,16 +145,20 @@ export class EnemySystem {
 
     for (const rule of enemy.definition.lootTable) {
       if (Math.random() < rule.chance) {
-        const angle = baseAngle + dropIndex * Math.PI + (Math.random() - 0.5) * 0.6;
-        const drop = new LootDrop(
-          rule.petalId,
-          rule.rarity,
-          enemy.position.x,
-          enemy.position.y,
-          angle,
-        );
-        droppedPetals.push(drop);
-        dropIndex++;
+        const qty = Math.max(1, Math.floor(rule.quantity ?? 1));
+        for (let q = 0; q < qty; q++) {
+          const angle =
+            baseAngle + dropIndex * 1.35 + (Math.random() - 0.5) * 0.6;
+          const drop = new LootDrop(
+            rule.petalId,
+            rule.rarity,
+            enemy.position.x,
+            enemy.position.y,
+            angle,
+          );
+          droppedPetals.push(drop);
+          dropIndex++;
+        }
       }
     }
 
@@ -165,11 +169,42 @@ export class EnemySystem {
   }
 
   /** Spawns an enemy of the given type at an explicit world position (useful for extensibility/testing). */
-  public spawnEnemyAt(typeId: EnemyTypeId, worldX: number, worldY: number): Enemy {
+  public spawnEnemyAt(typeId: EnemyTypeId, worldX: number, worldY: number): Enemy | null {
+    if (!ENEMY_DEFINITIONS[typeId]) {
+      return null;
+    }
     const enemy = new Enemy(this.nextEnemyId++, typeId, worldX, worldY);
     this.enemies.push(enemy);
     this.enemyLayer.addChild(enemy.view);
     return enemy;
+  }
+
+  /** Rebuilds all live enemies and loot drops after config changes (e.g. Creative Mode draft edits). */
+  public refreshVisuals(): void {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      if (!this.enemies[i].refreshFromDefinition()) {
+        this.removeEnemyAt(i);
+      }
+    }
+    for (let i = this.lootDrops.length - 1; i >= 0; i--) {
+      if (!this.lootDrops[i].refreshVisuals()) {
+        this.removeLootAt(i);
+      }
+    }
+  }
+
+  /** Removes all active enemies (useful for testing in Creative Mode). */
+  public clearAllEnemies(): void {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      this.removeEnemyAt(i);
+    }
+  }
+
+  /** Removes all ground loot drops (useful for testing in Creative Mode). */
+  public clearAllLoot(): void {
+    for (let i = this.lootDrops.length - 1; i >= 0; i--) {
+      this.removeLootAt(i);
+    }
   }
 
   public destroy(): void {

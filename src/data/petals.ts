@@ -2,7 +2,19 @@ import { PETALS } from '../../values/petals';
 import { hexToNumber } from '../utils/color';
 import { getRarityDamageMultiplier, type Rarity } from './rarities';
 
-export type PetalTypeId = keyof typeof PETALS;
+export type PetalTypeId = string;
+
+export interface EditablePetalConfig {
+  name: string;
+  damage: number;
+  cooldown: number;
+  radius: number;
+  fillColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  tip: string;
+  description: string;
+}
 
 export interface PetalDefinition {
   readonly id: PetalTypeId;
@@ -29,29 +41,42 @@ export interface PetalDefinition {
   readonly description: string;
 }
 
-export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = (
-  Object.keys(PETALS) as PetalTypeId[]
-).reduce(
-  (acc, key) => {
-    const raw = PETALS[key];
-    acc[key] = {
-      id: key,
-      name: raw.name,
-      damage: raw.damage,
-      cooldown: raw.cooldown,
-      radius: raw.radius,
-      fillColor: hexToNumber(raw.fillColor),
-      outlineColor: hexToNumber(raw.outlineColor),
-      fillCss: raw.fillColor,
-      outlineCss: raw.outlineColor,
-      outlineWidth: raw.outlineWidth,
-      tip: raw.tip,
-      description: raw.description,
-    };
-    return acc;
-  },
-  {} as Record<PetalTypeId, PetalDefinition>,
-);
+export const PETAL_DEFINITIONS: Record<PetalTypeId, PetalDefinition> = {};
+
+function buildPetalDefinition(
+  id: PetalTypeId,
+  raw: EditablePetalConfig,
+): PetalDefinition {
+  return {
+    id,
+    name: raw.name,
+    damage: raw.damage,
+    cooldown: raw.cooldown,
+    radius: raw.radius,
+    fillColor: hexToNumber(raw.fillColor),
+    outlineColor: hexToNumber(raw.outlineColor),
+    fillCss: raw.fillColor,
+    outlineCss: raw.outlineColor,
+    outlineWidth: raw.outlineWidth,
+    tip: raw.tip,
+    description: raw.description,
+  };
+}
+
+/** Replaces the live petal registry in-place from a snapshot (used by configStore). */
+export function applyPetalsConfig(
+  petals: Readonly<Record<PetalTypeId, EditablePetalConfig>>,
+): void {
+  for (const key of Object.keys(PETAL_DEFINITIONS)) {
+    delete PETAL_DEFINITIONS[key];
+  }
+  for (const [key, raw] of Object.entries(petals)) {
+    PETAL_DEFINITIONS[key] = buildPetalDefinition(key, raw);
+  }
+}
+
+// Initialize from built-in values/petals.ts defaults
+applyPetalsConfig(PETALS as unknown as Record<PetalTypeId, EditablePetalConfig>);
 
 export function isValidPetalId(value: string): value is PetalTypeId {
   return Object.prototype.hasOwnProperty.call(PETAL_DEFINITIONS, value);
@@ -59,12 +84,20 @@ export function isValidPetalId(value: string): value is PetalTypeId {
 
 /** Computes final petal damage = base petal damage * rarity damage multiplier. */
 export function computePetalDamage(petalId: PetalTypeId, rarity: Rarity): number {
-  return PETAL_DEFINITIONS[petalId].damage * getRarityDamageMultiplier(rarity);
+  const def = PETAL_DEFINITIONS[petalId];
+  if (!def) {
+    return 0;
+  }
+  return def.damage * getRarityDamageMultiplier(rarity);
 }
 
 /** Computes petal damage per second (damage / cooldown). */
 export function computePetalDps(petalId: PetalTypeId, rarity: Rarity): number {
+  const def = PETAL_DEFINITIONS[petalId];
+  if (!def) {
+    return 0;
+  }
   const damage = computePetalDamage(petalId, rarity);
-  const cooldown = PETAL_DEFINITIONS[petalId].cooldown;
+  const cooldown = def.cooldown;
   return cooldown > 0 ? damage / cooldown : damage;
 }

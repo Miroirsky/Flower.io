@@ -3,6 +3,6 @@
 // Set a weight to 0 to keep an enemy defined without spawning it.
 
 export const MAP_ENEMY_SPAWN_WEIGHTS = {
-  baby_ant: 15,
+  baby_ant: 10,
   worker_ant: 3,
 } as const;

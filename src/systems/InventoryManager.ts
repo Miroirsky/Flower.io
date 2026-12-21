@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_PETAL_RARITY,
   INVENTORY_RARITY_ORDER,
+  isValidRarity,
   type Rarity,
 } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
@@ -119,11 +120,67 @@ export class InventoryManager {
     if (count <= 0 || !isValidPetalId(petalId)) {
       return;
     }
-    const resolvedRarity = rarity ?? DEFAULT_PETAL_RARITY;
+    const resolvedRarity =
+      rarity && isValidRarity(rarity) ? rarity : DEFAULT_PETAL_RARITY;
     for (let i = 0; i < count; i++) {
       this.items.push(this.createItem(petalId, resolvedRarity));
     }
     this.persistAndNotify();
+  }
+
+  /**
+   * Gives 1 petal and equips it into the first empty slot if available (otherwise adds to inventory).
+   */
+  public giveAndEquipPetal(petalId: PetalTypeId, rarity?: Rarity): boolean {
+    if (!isValidPetalId(petalId)) {
+      return false;
+    }
+    const resolvedRarity =
+      rarity && isValidRarity(rarity) ? rarity : DEFAULT_PETAL_RARITY;
+    const item = this.createItem(petalId, resolvedRarity);
+    const emptyIdx = this.equippedSlots.indexOf(null);
+    if (emptyIdx !== -1) {
+      this.equippedSlots[emptyIdx] = item;
+    } else {
+      this.items.push(item);
+    }
+    this.persistAndNotify();
+    return emptyIdx !== -1;
+  }
+
+  /**
+   * Ensures all inventory and equipped items still reference valid petals/rarities
+   * after live configuration edits (e.g. removing a custom petal or rarity in Creative Mode).
+   */
+  public sanitizeAgainstLiveDefinitions(): void {
+    let changed = false;
+
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (!isValidPetalId(item.petalId)) {
+        this.items.splice(i, 1);
+        changed = true;
+      } else if (!isValidRarity(item.rarity)) {
+        this.items[i] = { ...item, rarity: DEFAULT_PETAL_RARITY };
+        changed = true;
+      }
+    }
+
+    for (let i = 0; i < this.equippedSlots.length; i++) {
+      const item = this.equippedSlots[i];
+      if (!item) continue;
+      if (!isValidPetalId(item.petalId)) {
+        this.equippedSlots[i] = null;
+        changed = true;
+      } else if (!isValidRarity(item.rarity)) {
+        this.equippedSlots[i] = { ...item, rarity: DEFAULT_PETAL_RARITY };
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.persistAndNotify();
+    }
   }
 
   /** Returns the number of unequipped petals in the inventory matching petalId and rarity. */

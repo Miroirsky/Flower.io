@@ -113,6 +113,20 @@ export class PetalSystem {
     this.view.destroy({ children: true });
   }
 
+  /** Rebuilds orbiting petal meshes/stats from live PETAL_DEFINITIONS (used when Creative Mode edits petals). */
+  public refreshVisuals(): void {
+    for (let i = 0; i < this.slots.length; i++) {
+      const existing = this.slots[i];
+      if (!existing) {
+        continue;
+      }
+      this.view.removeChild(existing.view);
+      existing.destroy();
+      this.slots[i] = null;
+    }
+    this.syncSlotsFromInventory();
+  }
+
   private syncSlotsFromInventory(): void {
     const equipped = this.inventory.getEquippedSlots();
 

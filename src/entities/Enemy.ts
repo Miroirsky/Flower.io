@@ -19,11 +19,12 @@ function normalizeAngleDelta(delta: number): number {
 
 export class Enemy {
   public readonly id: number;
-  public readonly definition: EnemyDefinition;
+  public definition: EnemyDefinition;
   public readonly view: Container;
   public readonly position: Vec2;
-  public readonly radius: number;
+  public radius: number;
 
+  private readonly typeId: EnemyTypeId;
   private readonly bodyContainer: Container;
   private readonly bodyGraphics: Graphics;
   private readonly hitOverlay: Graphics;
@@ -41,6 +42,7 @@ export class Enemy {
 
   constructor(id: number, typeId: EnemyTypeId, startX: number, startY: number) {
     this.id = id;
+    this.typeId = typeId;
     this.definition = ENEMY_DEFINITIONS[typeId];
     this.position = { x: startX, y: startY };
     this.radius = this.definition.radius;
@@ -142,6 +144,33 @@ export class Enemy {
     this.view.destroy({ children: true });
   }
 
+  /** Rebuilds enemy visuals, HUD, radius, and HP ratio from live ENEMY_DEFINITIONS. */
+  public refreshFromDefinition(): boolean {
+    const nextDef = ENEMY_DEFINITIONS[this.typeId];
+    if (!nextDef) {
+      return false;
+    }
+
+    const hpRatio = this.definition.maxHp > 0 ? this.hp / this.definition.maxHp : 1;
+    this.definition = nextDef;
+    this.radius = nextDef.radius;
+    this.hp = Math.max(0.01, Math.min(nextDef.maxHp, hpRatio * nextDef.maxHp));
+
+    this.bodyGraphics.clear();
+    this.hitOverlay.clear();
+    this.bodyContainer.removeChildren();
+    this.buildBodyVisuals();
+
+    for (const child of [...this.hudContainer.children]) {
+      this.hudContainer.removeChild(child);
+      if (child !== this.hpBarFill) {
+        child.destroy({ children: true });
+      }
+    }
+    this.buildHudVisuals();
+    return true;
+  }
+
   private enterNextWanderState(): void {
     const def = this.definition;
     this.isWandering = !this.isWandering;
@@ -223,7 +252,10 @@ export class Enemy {
   private buildHudVisuals(): void {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
-    const rarityMeta = RARITY_META[def.rarity];
+    const rarityMeta = RARITY_META[def.rarity] ?? {
+      label: def.rarity,
+      textColor: '#ffffff',
+    };
 
     const barWidth = GAME_CONFIG.enemies.hpBarWidth * s;
     const barHeight = GAME_CONFIG.enemies.hpBarHeight * s;

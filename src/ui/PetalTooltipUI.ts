@@ -132,6 +132,12 @@ export class PetalTooltipUI {
     this.root.remove();
   }
 
+  /** Clears cached tooltip content so updated petal/rarity stats render immediately. */
+  public invalidateCache(): void {
+    this.currentKey = null;
+    this.hide();
+  }
+
   private createStatRow(label: string): {
     rowEl: HTMLDivElement;
     valueEl: HTMLSpanElement;

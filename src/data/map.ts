@@ -7,12 +7,25 @@ export interface EnemySpawnWeightEntry {
 }
 
 /**
- * Type-checked spawn weights for every enemy defined in values/enemies.ts.
- * Adding a new enemy to values/enemies.ts and giving it a weight in values/map.ts
- * automatically includes it in weighted spawning without changing spawner code.
+ * Live spawn weights for enemies defined in values/enemies.ts.
+ * Updated in-place by configStore when Creative Mode drafts or saved configs apply.
  */
-export const ENEMY_SPAWN_WEIGHTS: Readonly<Record<EnemyTypeId, number>> =
-  MAP_ENEMY_SPAWN_WEIGHTS;
+export const ENEMY_SPAWN_WEIGHTS: Record<EnemyTypeId, number> = {
+  ...MAP_ENEMY_SPAWN_WEIGHTS,
+};
+
+/** Replaces live enemy spawn weights in-place (used by configStore). */
+export function applyMapWeightsConfig(
+  weights: Readonly<Record<EnemyTypeId, number>>,
+): void {
+  for (const key of Object.keys(ENEMY_SPAWN_WEIGHTS)) {
+    delete ENEMY_SPAWN_WEIGHTS[key];
+  }
+  for (const [key, value] of Object.entries(weights)) {
+    ENEMY_SPAWN_WEIGHTS[key] =
+      typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
+  }
+}
 
 /**
  * Selects an enemy type using cumulative weighted random selection over [0, totalWeight).
@@ -55,7 +68,7 @@ export function pickWeightedEnemy(
   return entries[entries.length - 1].enemyId;
 }
 
-/** Selects the next enemy to spawn according to values/map.ts weights. */
+/** Selects the next enemy to spawn according to live spawn weights. */
 export function selectWeightedEnemyType(
   rng: () => number = Math.random,
 ): EnemyTypeId | null {

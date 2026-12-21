@@ -1,4 +1,5 @@
 import { Application } from 'pixi.js';
+import { configStore } from '../data/configStore';
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
@@ -22,9 +23,24 @@ import { clamp } from '../utils/math';
 import { GAME_CONFIG } from './config';
 import { GameLoop } from './GameLoop';
 
+export interface GameEditorContext {
+  readonly hudLayer: HTMLElement;
+  readonly inventoryManager: InventoryManager;
+  readonly enemySystem: EnemySystem;
+  readonly player: Player;
+  readonly closeStandardMenus: () => void;
+  readonly refreshFromConfig: () => void;
+}
+
+export interface GameOptions {
+  /** Optional override for the localStorage save key (used by Creative Mode to isolate saves). */
+  readonly saveStorageKey?: string;
+}
+
 export class Game {
   private readonly container: HTMLElement;
   private readonly app: Application;
+  private readonly options: GameOptions;
 
   private background: Background | null = null;
   private directionArrow: DirectionArrow | null = null;
@@ -47,6 +63,7 @@ export class Game {
   private dragDropController: DragDropController | null = null;
   private gameLoop: GameLoop | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private unsubscribeConfig: (() => void) | null = null;
 
   private viewportWidth = 0;
   private viewportHeight = 0;
@@ -54,8 +71,9 @@ export class Game {
   private pixelsPerWorldUnit: number =
     GAME_CONFIG.viewport.basePixelsPerWorldUnit;
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, options: GameOptions = {}) {
     this.container = container;
+    this.options = options;
     this.app = new Application();
   }
 
@@ -98,7 +116,7 @@ export class Game {
       y: centerY,
     });
     this.movementSystem = new MovementSystem();
-    this.saveSystem = new SaveSystem();
+    this.saveSystem = new SaveSystem(this.options.saveStorageKey);
     this.inventoryManager = new InventoryManager(this.saveSystem);
     this.craftingSystem = new CraftingSystem(this.inventoryManager);
     this.settingsManager = new SettingsManager(this.saveSystem);
@@ -216,12 +234,56 @@ export class Game {
     this.gameLoop = new GameLoop(this.app.ticker, this.update);
     this.gameLoop.start();
 
+    this.unsubscribeConfig = configStore.subscribe(() => {
+      this.refreshFromConfig();
+    });
+
     window.addEventListener('resize', this.handleResize);
     this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(this.container);
   }
 
+  /**
+   * Returns a clean host context for Creative Mode tools without coupling editor code into Game.
+   */
+  public getEditorContext(): GameEditorContext {
+    if (
+      !this.hudLayer ||
+      !this.inventoryManager ||
+      !this.enemySystem ||
+      !this.player
+    ) {
+      throw new Error('Game must be initialized before accessing editor context.');
+    }
+
+    return {
+      hudLayer: this.hudLayer,
+      inventoryManager: this.inventoryManager,
+      enemySystem: this.enemySystem,
+      player: this.player,
+      closeStandardMenus: () => {
+        this.inventoryUI?.close();
+        this.craftUI?.close();
+        this.settingsUI?.close();
+      },
+      refreshFromConfig: () => this.refreshFromConfig(),
+    };
+  }
+
+  /** Refreshes all live entities and UI views after configStore updates. */
+  public refreshFromConfig(): void {
+    this.inventoryManager?.sanitizeAgainstLiveDefinitions();
+    this.petalSystem?.refreshVisuals();
+    this.enemySystem?.refreshVisuals();
+    this.petalBarUI?.refresh();
+    this.inventoryUI?.refresh();
+    this.craftUI?.refresh();
+    this.petalTooltipUI?.invalidateCache();
+  }
+
   public destroy(): void {
+    this.unsubscribeConfig?.();
+    this.unsubscribeConfig = null;
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;

@@ -213,6 +213,11 @@ export class InventoryUI {
     this.panel.remove();
   }
 
+  /** Re-renders inventory cards with updated petal/rarity definitions. */
+  public refresh(): void {
+    this.renderSections();
+  }
+
   private renderSections(): void {
     this.options.onCardHoverEnd?.();
     const sections = this.inventory.getRaritySections(

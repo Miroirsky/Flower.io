@@ -2,13 +2,86 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
+const ALLOWED_VALUE_FILES = new Set([
+  'rarities.ts',
+  'petals.ts',
+  'enemies.ts',
+  'map.ts',
+]);
+
 /**
- * Bundles JS and CSS inline into a self-contained index.html (both dist/index.html
- * and root index.html) so the game works:
- * - Directly via file:// by double-clicking index.html (no ES-module CORS issues)
- * - On GitHub Pages at / (index.html) whether deployed from ./dist or repo root
+ * Local dev-server-only endpoint that lets Creative Mode save values/*.ts directly
+ * to disk when running via `npm run dev`. Never bundled or active on static hosting.
  */
-function standaloneHtmlPlugin(): Plugin {
+function editorDevSavePlugin(): Plugin {
+  return {
+    name: 'editor-dev-save',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__editor/capabilities', (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ canWriteRepoFiles: true }));
+      });
+
+      server.middlewares.use('/__editor/save-values', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end('Method Not Allowed');
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          try {
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const parsed = JSON.parse(rawBody) as {
+              files?: Record<string, unknown>;
+            };
+            const files = parsed.files;
+            if (!files || typeof files !== 'object') {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ ok: false, error: 'Missing files payload' }));
+              return;
+            }
+
+            const written: string[] = [];
+            for (const [fileName, content] of Object.entries(files)) {
+              if (!ALLOWED_VALUE_FILES.has(fileName) || typeof content !== 'string') {
+                continue;
+              }
+              const targetPath = resolve(__dirname, 'values', fileName);
+              writeFileSync(targetPath, content, 'utf8');
+              written.push(fileName);
+            }
+
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, written }));
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: err instanceof Error ? err.message : 'Failed to save values',
+              }),
+            );
+          }
+        });
+      });
+    },
+  };
+}
+
+/**
+ * Bundles JS and CSS inline into a self-contained HTML file (both dist/<target>
+ * and root <target>) so each entry works:
+ * - Directly via file:// by double-clicking index.html or editor.html
+ * - On GitHub Pages at / (index.html) and /editor.html under any subpath
+ */
+function standaloneHtmlPlugin(targetFileName: 'index.html' | 'editor.html'): Plugin {
   let finalHtml = '';
 
   return {
@@ -27,7 +100,7 @@ function standaloneHtmlPlugin(): Plugin {
         } else if (chunk.type === 'asset' && fileName.endsWith('.css')) {
           cssCode += typeof chunk.source === 'string' ? chunk.source : '';
           delete bundle[fileName];
-        } else if (chunk.type === 'asset' && fileName === 'index.html') {
+        } else if (chunk.type === 'asset' && fileName === targetFileName) {
           htmlAssetKey = fileName;
         }
       }
@@ -61,35 +134,43 @@ function standaloneHtmlPlugin(): Plugin {
     },
     closeBundle() {
       if (finalHtml) {
-        // Write standalone index.html at project root for direct file:// launching & root Pages hosting
-        writeFileSync(resolve(__dirname, 'index.html'), finalHtml, 'utf8');
+        // Write standalone HTML at project root for direct file:// launching & root Pages hosting
+        writeFileSync(resolve(__dirname, targetFileName), finalHtml, 'utf8');
       }
     },
   };
 }
 
-export default defineConfig({
-  root: resolve(__dirname, 'src'),
-  base: './',
-  plugins: [standaloneHtmlPlugin()],
-  server: {
-    port: 5173,
-    open: false,
-    fs: {
-      allow: [__dirname],
-    },
-  },
-  build: {
-    outDir: resolve(__dirname, 'dist'),
-    emptyOutDir: true,
-    target: 'es2022',
-    sourcemap: false,
-    cssCodeSplit: false,
-    rollupOptions: {
-      output: {
-        format: 'iife',
-        inlineDynamicImports: true,
+export default defineConfig(({ mode }) => {
+  const isEditorBuild = mode === 'editor';
+  const targetFileName: 'index.html' | 'editor.html' = isEditorBuild
+    ? 'editor.html'
+    : 'index.html';
+
+  return {
+    root: resolve(__dirname, 'src'),
+    base: './',
+    plugins: [editorDevSavePlugin(), standaloneHtmlPlugin(targetFileName)],
+    server: {
+      port: 5173,
+      open: false,
+      fs: {
+        allow: [__dirname],
       },
     },
-  },
+    build: {
+      outDir: resolve(__dirname, 'dist'),
+      emptyOutDir: !isEditorBuild,
+      target: 'es2022',
+      sourcemap: false,
+      cssCodeSplit: false,
+      rollupOptions: {
+        input: resolve(__dirname, 'src', targetFileName),
+        output: {
+          format: 'iife',
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  };
 });
