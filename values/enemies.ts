@@ -1,14 +1,14 @@
 // Enemy spawning, despawning, health bar styling, and enemy definitions.
 
 /** Seconds between each spawn attempt. */
-export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.5;
+export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.25;
 
 /** Probability (0 to 1) of spawning an enemy on each attempt. */
 export const ENEMY_SPAWN_CHANCE = 0.1;
 
 /** Min/max distance (world units) outside the visible screen edge for spawns. */
-export const ENEMY_SPAWN_MARGIN_MIN = 1.8;
-export const ENEMY_SPAWN_MARGIN_MAX = 4.5;
+export const ENEMY_SPAWN_MARGIN_MIN = 1;
+export const ENEMY_SPAWN_MARGIN_MAX = 2;
 
 /** Extra distance (world units) beyond the visible screen radius before despawning. */
 export const ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN = 18;
