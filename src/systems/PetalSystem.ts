@@ -6,14 +6,20 @@ import { GAME_CONFIG } from '../game/config';
 import type { InventoryManager } from './InventoryManager';
 
 const DAISY_PETAL_ID = 'custom_petal';
-/** Max distance (world units) from a Daisy's orbit slot to detect enemies. */
-const DAISY_DETECTION_RADIUS = 2.5;
-/** Max distance (world units) a Daisy can deviate from its orbit slot toward a target. */
-const DAISY_MAX_OFFSET = 2.2;
-/** Exponential smoothing rate when steering toward a targeted enemy. */
-const DAISY_CHASE_SMOOTHING = 7.5;
+/** Max distance (world units) from the player within which Daisy detects and follows enemies. */
+const DAISY_DETECTION_RADIUS = 6.5;
+/** Max distance (world units) a Daisy can travel away from the player while following an enemy. */
+const DAISY_MAX_RANGE_FROM_PLAYER = 7.5;
+/** Homing speed (world units/sec) when a Daisy is following a targeted enemy. */
+const DAISY_CHASE_SPEED = 8.0;
 /** Exponential smoothing rate when returning to the normal orbit slot. */
-const DAISY_RETURN_SMOOTHING = 5.5;
+const DAISY_RETURN_SMOOTHING = 6.0;
+
+function isDaisyPetal(petal: Petal): boolean {
+  const id = petal.definition.id.toLowerCase();
+  const name = petal.definition.name.trim().toLowerCase();
+  return id === DAISY_PETAL_ID || id === 'daisy' || name === 'daisy';
+}
 
 export interface PetalSlotCooldownState {
   readonly slotIndex: number;
@@ -79,9 +85,11 @@ export class PetalSystem {
       let worldX = orbitX;
       let worldY = orbitY;
 
-      if (petal.definition.id === DAISY_PETAL_ID && petal.isAlive()) {
+      if (isDaisyPetal(petal) && petal.isAlive()) {
         const offset = this.updateDaisyTargeting(
           petal,
+          player.position.x,
+          player.position.y,
           orbitX,
           orbitY,
           spawnProgress,
@@ -159,6 +167,8 @@ export class PetalSystem {
 
   private updateDaisyTargeting(
     petal: Petal,
+    playerX: number,
+    playerY: number,
     orbitX: number,
     orbitY: number,
     spawnProgress: number,
@@ -179,14 +189,14 @@ export class PetalSystem {
         continue;
       }
 
-      // Only consider enemies within Daisy's limited detection radius around its orbit slot
-      const odx = enemy.position.x - orbitX;
-      const ody = enemy.position.y - orbitY;
-      if (odx * odx + ody * ody > detectionRadiusSq) {
+      // Only follow enemies within Daisy's detection range around the player
+      const playerDx = enemy.position.x - playerX;
+      const playerDy = enemy.position.y - playerY;
+      if (playerDx * playerDx + playerDy * playerDy > detectionRadiusSq) {
         continue;
       }
 
-      // Prioritize the closest enemy to the Daisy
+      // Target the closest eligible enemy to this Daisy
       const pdx = enemy.position.x - currentX;
       const pdy = enemy.position.y - currentY;
       const distSq = pdx * pdx + pdy * pdy;
@@ -196,35 +206,48 @@ export class PetalSystem {
       }
     }
 
-    let desiredX = 0;
-    let desiredY = 0;
-    let smoothing = DAISY_RETURN_SMOOTHING;
+    let nextOffsetX: number;
+    let nextOffsetY: number;
 
     if (closestEnemy) {
-      let dx = closestEnemy.position.x - orbitX;
-      let dy = closestEnemy.position.y - orbitY;
+      const dx = closestEnemy.position.x - currentX;
+      const dy = closestEnemy.position.y - currentY;
       const dist = Math.hypot(dx, dy);
-      if (dist > DAISY_MAX_OFFSET) {
-        const scale = DAISY_MAX_OFFSET / dist;
-        dx *= scale;
-        dy *= scale;
+      const speed = DAISY_CHASE_SPEED * (0.35 + 0.65 * spawnProgress);
+      const step = Math.min(dist, speed * Math.max(deltaTime, 0));
+
+      let nextWorldX = currentX;
+      let nextWorldY = currentY;
+      if (dist > 1e-4) {
+        nextWorldX += (dx / dist) * step;
+        nextWorldY += (dy / dist) * step;
       }
-      desiredX = dx * spawnProgress;
-      desiredY = dy * spawnProgress;
-      smoothing = DAISY_CHASE_SMOOTHING;
+
+      // Keep Daisy tethered within max range of the player
+      const fromPlayerX = nextWorldX - playerX;
+      const fromPlayerY = nextWorldY - playerY;
+      const distFromPlayer = Math.hypot(fromPlayerX, fromPlayerY);
+      if (distFromPlayer > DAISY_MAX_RANGE_FROM_PLAYER) {
+        const clampScale = DAISY_MAX_RANGE_FROM_PLAYER / distFromPlayer;
+        nextWorldX = playerX + fromPlayerX * clampScale;
+        nextWorldY = playerY + fromPlayerY * clampScale;
+      }
+
+      nextOffsetX = nextWorldX - orbitX;
+      nextOffsetY = nextWorldY - orbitY;
+    } else {
+      const alpha = 1 - Math.exp(-DAISY_RETURN_SMOOTHING * Math.max(deltaTime, 0));
+      nextOffsetX = prevOffset.x * (1 - alpha);
+      nextOffsetY = prevOffset.y * (1 - alpha);
+
+      if (nextOffsetX * nextOffsetX + nextOffsetY * nextOffsetY < 1e-6) {
+        nextOffsetX = 0;
+        nextOffsetY = 0;
+      }
     }
 
-    const alpha = 1 - Math.exp(-smoothing * Math.max(deltaTime, 0));
-    let nextX = prevOffset.x + (desiredX - prevOffset.x) * alpha;
-    let nextY = prevOffset.y + (desiredY - prevOffset.y) * alpha;
-
-    if (!closestEnemy && nextX * nextX + nextY * nextY < 1e-6) {
-      nextX = 0;
-      nextY = 0;
-    }
-
-    petal.setTargetOffset(nextX, nextY);
-    return { x: nextX, y: nextY };
+    petal.setTargetOffset(nextOffsetX, nextOffsetY);
+    return { x: nextOffsetX, y: nextOffsetY };
   }
 
   private syncSlotsFromInventory(): void {
