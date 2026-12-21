@@ -9,9 +9,12 @@ import {
 } from '../data/map';
 import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
+import { lerpColorNumber } from '../utils/color';
 import { clamp, type Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
+const HP_BAR_MID_COLOR = 0xf0d83c;
+const HP_BAR_LOW_COLOR = 0xe8453c;
 
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min);
@@ -434,9 +437,14 @@ export class Enemy {
       return;
     }
 
+    const fillColor =
+      ratio >= 0.5
+        ? lerpColorNumber(HP_BAR_MID_COLOR, cfg.hpBarFillColor, (ratio - 0.5) * 2)
+        : lerpColorNumber(HP_BAR_LOW_COLOR, HP_BAR_MID_COLOR, ratio * 2);
+
     const fillWidth = Math.max(fillHeight * 0.6, maxFillWidth * ratio);
     this.hpBarFill
       .roundRect(border, border, fillWidth, fillHeight, fillHeight * 0.5)
-      .fill({ color: cfg.hpBarFillColor });
+      .fill({ color: fillColor });
   }
 }

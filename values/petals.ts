@@ -50,7 +50,7 @@ export const PETALS = {
     tip: 'Good for quick damaging but low damage per hit.',
     description: 'A classic flower known for its beauty and fragrance.',
   },
-  custom_petal: {
+  daisy: {
     name: 'Daisy',
     damage: 0.1,
     cooldown: 0.12,
@@ -58,7 +58,7 @@ export const PETALS = {
     fillColor: '#ffffff',
     outlineColor: '#dedede',
     outlineWidth: 0.035,
-    tip: 'Really fast but weak (good for farming weak ennemies)',
+    tip: 'Directly attack the ennemie, really fast but weak (good for farming weak ennemies)',
     description: 'The petal of one of the most commond flower.',
   },
 } as const;
