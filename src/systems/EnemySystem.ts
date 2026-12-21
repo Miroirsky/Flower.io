@@ -1,5 +1,9 @@
 import { Container } from 'pixi.js';
-import { ENEMY_DEFINITIONS, type EnemyTypeId } from '../data/enemies';
+import {
+  ENEMY_DEFINITIONS,
+  rollEnemyLootTables,
+  type EnemyTypeId,
+} from '../data/enemies';
 import { selectWeightedEnemyType } from '../data/map';
 import { Enemy } from '../entities/Enemy';
 import { LootDrop } from '../entities/LootDrop';
@@ -143,22 +147,21 @@ export class EnemySystem {
     const baseAngle = Math.random() * Math.PI * 2;
     let dropIndex = 0;
 
-    for (const rule of enemy.definition.lootTable) {
-      if (Math.random() < rule.chance) {
-        const qty = Math.max(1, Math.floor(rule.quantity ?? 1));
-        for (let q = 0; q < qty; q++) {
-          const angle =
-            baseAngle + dropIndex * 1.35 + (Math.random() - 0.5) * 0.6;
-          const drop = new LootDrop(
-            rule.petalId,
-            rule.rarity,
-            enemy.position.x,
-            enemy.position.y,
-            angle,
-          );
-          droppedPetals.push(drop);
-          dropIndex++;
-        }
+    // Roll each reward table independently; each succeeding table drops exactly 1 chosen reward
+    const rolledRewards = rollEnemyLootTables(enemy.definition.lootTables);
+    for (const reward of rolledRewards) {
+      for (let q = 0; q < reward.quantity; q++) {
+        const angle =
+          baseAngle + dropIndex * 1.35 + (Math.random() - 0.5) * 0.6;
+        const drop = new LootDrop(
+          reward.petalId,
+          reward.rarity,
+          enemy.position.x,
+          enemy.position.y,
+          angle,
+        );
+        droppedPetals.push(drop);
+        dropIndex++;
       }
     }
 

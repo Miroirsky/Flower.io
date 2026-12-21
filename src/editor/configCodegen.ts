@@ -177,7 +177,7 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     `export const ENEMY_HP_BAR_FILL_COLOR = '${ENEMY_HP_BAR_FILL_COLOR}';`,
     `export const ENEMY_HP_BAR_BG_COLOR = '${ENEMY_HP_BAR_BG_COLOR}';`,
     '',
-    '/** All enemy definitions and independent loot drop tables (petalId + rarity + chance + quantity). */',
+    '/** All enemy definitions and independent reward tables (each table rolls independently and picks 1 reward). */',
     'export const ENEMIES = {',
   ];
 
@@ -203,13 +203,19 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     lines.push(`    wanderDurationMax: ${formatNum(e.wanderDurationMax)},`);
     lines.push(`    idleDurationMin: ${formatNum(e.idleDurationMin)},`);
     lines.push(`    idleDurationMax: ${formatNum(e.idleDurationMax)},`);
-    lines.push('    lootTable: [');
-    for (const rule of e.lootTable) {
-      const qty = Math.max(1, Math.floor(rule.quantity ?? 1));
-      const qtyPart = qty > 1 ? `, quantity: ${qty}` : '';
-      lines.push(
-        `      { petalId: '${escapeSingleQuotes(rule.petalId)}', rarity: '${escapeSingleQuotes(rule.rarity)}', chance: ${formatNum(rule.chance)}${qtyPart} },`,
-      );
+    lines.push('    lootTables: [');
+    for (const table of e.lootTables) {
+      lines.push('      {');
+      lines.push(`        chance: ${formatNum(table.chance)},`);
+      lines.push('        rewards: [');
+      for (const opt of table.rewards) {
+        const qty = Math.max(1, Math.floor(opt.quantity ?? 1));
+        lines.push(
+          `          { petalId: '${escapeSingleQuotes(opt.petalId)}', rarity: '${escapeSingleQuotes(opt.rarity)}', quantity: ${qty} },`,
+        );
+      }
+      lines.push('        ],');
+      lines.push('      },');
     }
     lines.push('    ],');
     lines.push('  },');

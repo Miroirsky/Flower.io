@@ -20,7 +20,8 @@ import {
 import {
   applyEnemiesConfig,
   type EditableEnemyConfig,
-  type EditableLootDropRule,
+  type EditableLootRewardOption,
+  type EditableLootRewardTable,
 } from './enemies';
 import { applyMapWeightsConfig } from './map';
 import { applyPetalsConfig, type EditablePetalConfig } from './petals';
@@ -138,15 +139,14 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
       wanderDurationMax: raw.wanderDurationMax,
       idleDurationMin: raw.idleDurationMin,
       idleDurationMax: raw.idleDurationMax,
-      lootTable: raw.lootTable.map((rule) => {
-        const ruleWithQty = rule as typeof rule & { quantity?: number };
-        return {
-          petalId: rule.petalId,
-          rarity: rule.rarity,
-          chance: rule.chance,
-          quantity: Math.max(1, Math.floor(ruleWithQty.quantity ?? 1)),
-        };
-      }),
+      lootTables: raw.lootTables.map((table) => ({
+        chance: table.chance,
+        rewards: table.rewards.map((opt) => ({
+          petalId: opt.petalId,
+          rarity: opt.rarity,
+          quantity: Math.max(1, Math.floor(opt.quantity ?? 1)),
+        })),
+      })),
     };
   }
 
@@ -309,7 +309,7 @@ export function sanitizeConfigSnapshot(
         wanderDurationMax: 3.0,
         idleDurationMin: 1.0,
         idleDurationMax: 2.6,
-        lootTable: [],
+        lootTables: [],
       };
       const rawRarity =
         typeof entry.rarity === 'string' &&
@@ -327,8 +327,38 @@ export function sanitizeConfigSnapshot(
           }
         : undefined;
 
-      const lootTable: EditableLootDropRule[] = [];
-      if (Array.isArray(entry.lootTable)) {
+      const lootTables: EditableLootRewardTable[] = [];
+      if (Array.isArray(entry.lootTables)) {
+        for (const rawTable of entry.lootTables) {
+          if (!isPlainObject(rawTable)) continue;
+          const rewards: EditableLootRewardOption[] = [];
+          if (Array.isArray(rawTable.rewards)) {
+            for (const rawOpt of rawTable.rewards) {
+              if (!isPlainObject(rawOpt)) continue;
+              const petalId =
+                typeof rawOpt.petalId === 'string' &&
+                Object.prototype.hasOwnProperty.call(finalPetals, rawOpt.petalId)
+                  ? rawOpt.petalId
+                  : firstPetalId;
+              const rarity =
+                typeof rawOpt.rarity === 'string' &&
+                Object.prototype.hasOwnProperty.call(finalRarityItems, rawOpt.rarity)
+                  ? rawOpt.rarity
+                  : defaultRarity;
+              rewards.push({
+                petalId,
+                rarity,
+                quantity: Math.round(toFiniteNumber(rawOpt.quantity, 1, 1, 999)),
+              });
+            }
+          }
+          lootTables.push({
+            chance: toFiniteNumber(rawTable.chance, 0.25, 0, 1),
+            rewards,
+          });
+        }
+      } else if (Array.isArray(entry.lootTable)) {
+        // Backwards-compatible migration from legacy flat lootTable entries
         for (const rawRule of entry.lootTable) {
           if (!isPlainObject(rawRule)) continue;
           const petalId =
@@ -341,11 +371,15 @@ export function sanitizeConfigSnapshot(
             Object.prototype.hasOwnProperty.call(finalRarityItems, rawRule.rarity)
               ? rawRule.rarity
               : defaultRarity;
-          lootTable.push({
-            petalId,
-            rarity,
+          lootTables.push({
             chance: toFiniteNumber(rawRule.chance, 0.25, 0, 1),
-            quantity: Math.round(toFiniteNumber(rawRule.quantity, 1, 1, 99)),
+            rewards: [
+              {
+                petalId,
+                rarity,
+                quantity: Math.round(toFiniteNumber(rawRule.quantity, 1, 1, 999)),
+              },
+            ],
           });
         }
       }
@@ -387,7 +421,7 @@ export function sanitizeConfigSnapshot(
         wanderDurationMax,
         idleDurationMin,
         idleDurationMax,
-        lootTable,
+        lootTables,
       };
     }
   }

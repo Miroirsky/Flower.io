@@ -26,7 +26,7 @@ export const ENEMY_HP_BAR_BORDER = 0.036;
 export const ENEMY_HP_BAR_FILL_COLOR = '#8be04e';
 export const ENEMY_HP_BAR_BG_COLOR = '#262626';
 
-/** All enemy definitions and independent loot drop tables (petalId + rarity + chance). */
+/** All enemy definitions and independent reward tables (each table rolls independently and picks 1 reward). */
 export const ENEMIES = {
   baby_ant: {
     name: 'Baby Ant',
@@ -43,12 +43,27 @@ export const ENEMIES = {
     wanderDurationMax: 3.0,
     idleDurationMin: 1.0,
     idleDurationMax: 2.6,
-    lootTable: [
-      { petalId: 'sunflower', rarity: 'basic', chance: 0.85 },
-      { petalId: 'rose', rarity: 'basic', chance: 0.2 },
-      { petalId: 'sunflower', rarity: 'common', chance: 0.35 },
-      { petalId: 'rose', rarity: 'common', chance: 0.1 },
-      { petalId: 'sunflower', rarity: 'uncommon', chance: 0.05 },
+    lootTables: [
+      {
+        chance: 0.85,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'basic', quantity: 1 },
+          { petalId: 'rose', rarity: 'basic', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.35,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'common', quantity: 1 },
+          { petalId: 'rose', rarity: 'common', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.05,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'uncommon', quantity: 1 },
+        ],
+      },
     ],
   },
   worker_ant: {
@@ -70,12 +85,28 @@ export const ENEMIES = {
     wanderDurationMax: 3.2,
     idleDurationMin: 0.9,
     idleDurationMax: 2.2,
-    lootTable: [
-      { petalId: 'sunflower', rarity: 'common', chance: 0.65 },
-      { petalId: 'rose', rarity: 'common', chance: 0.45 },
-      { petalId: 'sunflower', rarity: 'uncommon', chance: 0.25 },
-      { petalId: 'rose', rarity: 'uncommon', chance: 0.15 },
-      { petalId: 'sunflower', rarity: 'rare', chance: 0.04 },
+    lootTables: [
+      {
+        chance: 0.8,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'common', quantity: 2 },
+          { petalId: 'rose', rarity: 'common', quantity: 2 },
+        ],
+      },
+      {
+        chance: 0.3,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'uncommon', quantity: 1 },
+          { petalId: 'rose', rarity: 'uncommon', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.05,
+        rewards: [
+          { petalId: 'sunflower', rarity: 'rare', quantity: 1 },
+          { petalId: 'rose', rarity: 'rare', quantity: 1 },
+        ],
+      },
     ],
   },
 } as const;

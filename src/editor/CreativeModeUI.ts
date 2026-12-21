@@ -427,7 +427,7 @@ export class CreativeModeUI {
         if (enemy) {
           const stats = document.createElement('div');
           stats.className = 'editor-preview-stat outlined-text';
-          stats.textContent = `Radius ${enemy.radius} • ${enemy.lootTable.length} drops`;
+          stats.textContent = `Radius ${enemy.radius} • ${enemy.lootTables.length} reward tables`;
           const spawnTestBtn = document.createElement('button');
           spawnTestBtn.type = 'button';
           spawnTestBtn.className = 'editor-btn editor-btn-sm outlined-text';
@@ -505,7 +505,7 @@ export class CreativeModeUI {
         });
         const enemy = draft.enemies[this.selectedDropsEnemyId];
         this.previewCaption.textContent = enemy
-          ? `${enemy.name} Loot Pool (${enemy.lootTable.length} entries)`
+          ? `${enemy.name} Drop Pool (${enemy.lootTables.length} tables)`
           : 'Drops Preview';
         if (enemy) {
           const spawnTestBtn = document.createElement('button');
@@ -906,12 +906,16 @@ export class CreativeModeUI {
             wanderDurationMax: 3.0,
             idleDurationMin: 1.0,
             idleDurationMax: 2.6,
-            lootTable: [
+            lootTables: [
               {
-                petalId: Object.keys(d.petals)[0] ?? 'sunflower',
-                rarity: d.rarities.defaultRarity,
                 chance: 0.5,
-                quantity: 1,
+                rewards: [
+                  {
+                    petalId: Object.keys(d.petals)[0] ?? 'sunflower',
+                    rarity: d.rarities.defaultRarity,
+                    quantity: 1,
+                  },
+                ],
               },
             ],
           };
@@ -1558,7 +1562,7 @@ export class CreativeModeUI {
   }
 
   // =========================================================================
-  // TAB 6: ENEMY DROPS (Loot Pools, Chances & Quantities)
+  // TAB 6: ENEMY DROPS (Multiple Independent Reward Tables)
   // =========================================================================
   private renderDropsTab(draft: GameConfigSnapshot): void {
     const enemyIds = Object.keys(draft.enemies);
@@ -1567,11 +1571,11 @@ export class CreativeModeUI {
 
     topCard.appendChild(
       createSelectField({
-        label: 'Select Enemy Loot Pool',
+        label: 'Select Enemy Drop Pool',
         value: this.selectedDropsEnemyId,
         choices: enemyIds.map((id) => ({
           value: id,
-          label: `${draft.enemies[id].name} (${draft.enemies[id].lootTable.length} drops)`,
+          label: `${draft.enemies[id].name} (${draft.enemies[id].lootTables.length} tables)`,
         })),
         onChange: (val) => {
           this.selectedDropsEnemyId = val;
@@ -1591,144 +1595,208 @@ export class CreativeModeUI {
     const headerRow = document.createElement('div');
     headerRow.className = 'editor-drops-header';
 
-    const title = createSectionTitle(`${enemy.name} Drops`);
-    const addDropBtn = document.createElement('button');
-    addDropBtn.type = 'button';
-    addDropBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
-    addDropBtn.textContent = '+ Add Drop';
-    addDropBtn.addEventListener('click', () => {
+    const title = createSectionTitle(`${enemy.name} Reward Tables`);
+    const addTableBtn = document.createElement('button');
+    addTableBtn.type = 'button';
+    addTableBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
+    addTableBtn.textContent = '+ Add Table';
+    addTableBtn.addEventListener('click', () => {
       configStore.updateDraft((d) => {
         const target = d.enemies[eid];
         if (!target) return;
-        target.lootTable.push({
-          petalId: Object.keys(d.petals)[0] ?? 'sunflower',
-          rarity: d.rarities.defaultRarity,
+        target.lootTables.push({
           chance: 0.25,
-          quantity: 1,
+          rewards: [
+            {
+              petalId: Object.keys(d.petals)[0] ?? 'sunflower',
+              rarity: d.rarities.defaultRarity,
+              quantity: 1,
+            },
+          ],
         });
       });
       this.renderActiveTab();
     });
-    headerRow.append(title, addDropBtn);
+    headerRow.append(title, addTableBtn);
 
-    const dropsList = document.createElement('div');
-    dropsList.className = 'editor-drops-list';
+    const tablesList = document.createElement('div');
+    tablesList.className = 'editor-loot-tables-list';
 
-    if (enemy.lootTable.length === 0) {
+    if (enemy.lootTables.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'editor-empty-msg outlined-text';
-      empty.textContent = 'No loot drops configured for this enemy.';
-      dropsList.appendChild(empty);
+      empty.textContent = 'No reward tables configured for this enemy.';
+      tablesList.appendChild(empty);
     } else {
-      enemy.lootTable.forEach((rule, index) => {
-        const row = document.createElement('div');
-        row.className = 'editor-drop-row';
+      enemy.lootTables.forEach((table, tableIndex) => {
+        const tableCard = document.createElement('div');
+        tableCard.className = 'editor-loot-table-card';
 
-        // Petal selector
-        const petalSelect = document.createElement('select');
-        petalSelect.className = 'editor-select editor-drop-select';
-        for (const [pid, p] of Object.entries(draft.petals)) {
-          const opt = document.createElement('option');
-          opt.value = pid;
-          opt.textContent = p.name;
-          if (pid === rule.petalId) opt.selected = true;
-          petalSelect.appendChild(opt);
-        }
-        petalSelect.addEventListener('change', () => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]?.lootTable[index]) {
-              d.enemies[eid].lootTable[index].petalId = petalSelect.value;
-            }
-          });
-        });
+        // Table Header: Title + Independent Chance % + Add Reward + Delete Table
+        const tableHeader = document.createElement('div');
+        tableHeader.className = 'editor-loot-table-header';
 
-        // Rarity selector
-        const raritySelect = document.createElement('select');
-        raritySelect.className = 'editor-select editor-drop-select';
-        for (const rid of draft.rarities.progression) {
-          const opt = document.createElement('option');
-          opt.value = rid;
-          opt.textContent = draft.rarities.items[rid]?.label ?? rid;
-          if (rid === rule.rarity) opt.selected = true;
-          raritySelect.appendChild(opt);
-        }
-        raritySelect.addEventListener('change', () => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]?.lootTable[index]) {
-              d.enemies[eid].lootTable[index].rarity = raritySelect.value;
-            }
-          });
-        });
+        const tableTitle = document.createElement('span');
+        tableTitle.className = 'editor-loot-table-title outlined-text';
+        tableTitle.textContent = `Table #${tableIndex + 1}`;
 
-        // Chance % input
         const chanceWrap = document.createElement('label');
         chanceWrap.className = 'editor-drop-mini-field';
-        const chanceLbl = document.createElement('span');
-        chanceLbl.className = 'outlined-text';
-        chanceLbl.textContent = '%';
         const chanceInput = document.createElement('input');
         chanceInput.type = 'number';
         chanceInput.className = 'editor-input editor-drop-num';
         chanceInput.min = '0';
         chanceInput.max = '100';
         chanceInput.step = '0.5';
-        chanceInput.title = 'Drop Chance (%)';
-        chanceInput.value = String(Math.round(rule.chance * 100 * 100) / 100);
+        chanceInput.title = 'Independent table roll chance (%)';
+        chanceInput.value = String(Math.round(table.chance * 100 * 100) / 100);
         chanceInput.addEventListener('change', () => {
           const pct = Math.max(0, Math.min(100, Number(chanceInput.value) || 0));
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]?.lootTable[index]) {
-              d.enemies[eid].lootTable[index].chance = pct / 100;
+            if (d.enemies[eid]?.lootTables[tableIndex]) {
+              d.enemies[eid].lootTables[tableIndex].chance = pct / 100;
             }
           });
         });
+        const chanceLbl = document.createElement('span');
+        chanceLbl.className = 'outlined-text';
+        chanceLbl.textContent = '% chance';
         chanceWrap.append(chanceInput, chanceLbl);
 
-        // Quantity input
-        const qtyWrap = document.createElement('label');
-        qtyWrap.className = 'editor-drop-mini-field';
-        const qtyLbl = document.createElement('span');
-        qtyLbl.className = 'outlined-text';
-        qtyLbl.textContent = 'Qty';
-        const qtyInput = document.createElement('input');
-        qtyInput.type = 'number';
-        qtyInput.className = 'editor-input editor-drop-qty';
-        qtyInput.min = '1';
-        qtyInput.max = '50';
-        qtyInput.step = '1';
-        qtyInput.title = 'Drop Quantity';
-        qtyInput.value = String(Math.max(1, Math.floor(rule.quantity ?? 1)));
-        qtyInput.addEventListener('change', () => {
-          const qty = Math.max(1, Math.round(Number(qtyInput.value) || 1));
+        const addRewardBtn = document.createElement('button');
+        addRewardBtn.type = 'button';
+        addRewardBtn.className = 'editor-chip-btn outlined-text';
+        addRewardBtn.textContent = '+ OR Reward';
+        addRewardBtn.addEventListener('click', () => {
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]?.lootTable[index]) {
-              d.enemies[eid].lootTable[index].quantity = qty;
-            }
-          });
-        });
-        qtyWrap.append(qtyLbl, qtyInput);
-
-        // Remove rule button
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'editor-icon-danger-btn';
-        delBtn.title = 'Remove Drop';
-        delBtn.textContent = '✕';
-        delBtn.addEventListener('click', () => {
-          configStore.updateDraft((d) => {
-            d.enemies[eid]?.lootTable.splice(index, 1);
+            const t = d.enemies[eid]?.lootTables[tableIndex];
+            if (!t) return;
+            const petalIds = Object.keys(d.petals);
+            const nextPetal = petalIds[t.rewards.length % petalIds.length] ?? petalIds[0] ?? 'sunflower';
+            t.rewards.push({
+              petalId: nextPetal,
+              rarity: d.rarities.defaultRarity,
+              quantity: 1,
+            });
           });
           this.renderActiveTab();
         });
 
-        row.append(petalSelect, raritySelect, chanceWrap, qtyWrap, delBtn);
-        dropsList.appendChild(row);
+        const delTableBtn = document.createElement('button');
+        delTableBtn.type = 'button';
+        delTableBtn.className = 'editor-icon-danger-btn';
+        delTableBtn.title = 'Remove Reward Table';
+        delTableBtn.textContent = '✕';
+        delTableBtn.addEventListener('click', () => {
+          configStore.updateDraft((d) => {
+            d.enemies[eid]?.lootTables.splice(tableIndex, 1);
+          });
+          this.renderActiveTab();
+        });
+
+        tableHeader.append(tableTitle, chanceWrap, addRewardBtn, delTableBtn);
+        tableCard.appendChild(tableHeader);
+
+        // Reward options inside this table (mutually exclusive OR choices when table succeeds)
+        const rewardsList = document.createElement('div');
+        rewardsList.className = 'editor-drops-list';
+
+        if (table.rewards.length === 0) {
+          const emptyOpt = document.createElement('p');
+          emptyOpt.className = 'editor-empty-msg outlined-text';
+          emptyOpt.textContent = 'Empty table (drops nothing). Click "+ OR Reward".';
+          rewardsList.appendChild(emptyOpt);
+        } else {
+          table.rewards.forEach((reward, rewardIndex) => {
+            if (rewardIndex > 0) {
+              const orDivider = document.createElement('div');
+              orDivider.className = 'editor-or-divider outlined-text';
+              orDivider.textContent = 'OR';
+              rewardsList.appendChild(orDivider);
+            }
+
+            const row = document.createElement('div');
+            row.className = 'editor-drop-row';
+
+            const petalSelect = document.createElement('select');
+            petalSelect.className = 'editor-select editor-drop-select';
+            for (const [pid, p] of Object.entries(draft.petals)) {
+              const opt = document.createElement('option');
+              opt.value = pid;
+              opt.textContent = p.name;
+              if (pid === reward.petalId) opt.selected = true;
+              petalSelect.appendChild(opt);
+            }
+            petalSelect.addEventListener('change', () => {
+              configStore.updateDraft((d) => {
+                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
+                if (opt) opt.petalId = petalSelect.value;
+              });
+            });
+
+            const raritySelect = document.createElement('select');
+            raritySelect.className = 'editor-select editor-drop-select';
+            for (const rid of draft.rarities.progression) {
+              const opt = document.createElement('option');
+              opt.value = rid;
+              opt.textContent = draft.rarities.items[rid]?.label ?? rid;
+              if (rid === reward.rarity) opt.selected = true;
+              raritySelect.appendChild(opt);
+            }
+            raritySelect.addEventListener('change', () => {
+              configStore.updateDraft((d) => {
+                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
+                if (opt) opt.rarity = raritySelect.value;
+              });
+            });
+
+            const qtyWrap = document.createElement('label');
+            qtyWrap.className = 'editor-drop-mini-field';
+            const qtyLbl = document.createElement('span');
+            qtyLbl.className = 'outlined-text';
+            qtyLbl.textContent = 'x';
+            const qtyInput = document.createElement('input');
+            qtyInput.type = 'number';
+            qtyInput.className = 'editor-input editor-drop-qty';
+            qtyInput.min = '1';
+            qtyInput.max = '999';
+            qtyInput.step = '1';
+            qtyInput.title = 'Reward Quantity';
+            qtyInput.value = String(Math.max(1, Math.floor(reward.quantity ?? 1)));
+            qtyInput.addEventListener('change', () => {
+              const qty = Math.max(1, Math.round(Number(qtyInput.value) || 1));
+              configStore.updateDraft((d) => {
+                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
+                if (opt) opt.quantity = qty;
+              });
+            });
+            qtyWrap.append(qtyLbl, qtyInput);
+
+            const delRewardBtn = document.createElement('button');
+            delRewardBtn.type = 'button';
+            delRewardBtn.className = 'editor-icon-danger-btn';
+            delRewardBtn.title = 'Remove Reward Option';
+            delRewardBtn.textContent = '✕';
+            delRewardBtn.addEventListener('click', () => {
+              configStore.updateDraft((d) => {
+                d.enemies[eid]?.lootTables[tableIndex]?.rewards.splice(rewardIndex, 1);
+              });
+              this.renderActiveTab();
+            });
+
+            row.append(petalSelect, raritySelect, qtyWrap, delRewardBtn);
+            rewardsList.appendChild(row);
+          });
+        }
+
+        tableCard.appendChild(rewardsList);
+        tablesList.appendChild(tableCard);
       });
     }
 
     const listCard = document.createElement('div');
     listCard.className = 'editor-card';
-    listCard.append(headerRow, dropsList);
+    listCard.append(headerRow, tablesList);
     this.contentArea.append(topCard, listCard);
   }
 

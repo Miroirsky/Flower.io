@@ -234,21 +234,33 @@ export class LivePreviewCanvas {
       this.activePpu = enemyPpu;
       enemy.syncVisuals(0, 0.25, 64, cy, enemyPpu);
 
-      // Show up to 9 configured loot drops on the right half
-      const previewRules = def.lootTable.slice(0, 9);
-      const cols = Math.min(3, Math.max(1, previewRules.length));
-      const rows = Math.ceil(previewRules.length / cols);
-      const dropPpu = 58;
+      // Show up to 9 unique reward options across all configured reward tables
+      const seen = new Set<string>();
+      const previewRewards: { petalId: PetalTypeId; rarity: Rarity }[] = [];
+      for (const table of def.lootTables) {
+        for (const reward of table.rewards) {
+          const key = `${reward.rarity}:${reward.petalId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          previewRewards.push({ petalId: reward.petalId, rarity: reward.rarity });
+          if (previewRewards.length >= 9) break;
+        }
+        if (previewRewards.length >= 9) break;
+      }
 
-      previewRules.forEach((rule, idx) => {
-        if (!PETAL_DEFINITIONS[rule.petalId] || !RARITY_META[rule.rarity]) {
+      const cols = Math.min(3, Math.max(1, previewRewards.length));
+      const rows = Math.ceil(previewRewards.length / cols);
+      const dropPpu = 54;
+
+      previewRewards.forEach((reward, idx) => {
+        if (!PETAL_DEFINITIONS[reward.petalId] || !RARITY_META[reward.rarity]) {
           return;
         }
-        const drop = new LootDrop(rule.petalId, rule.rarity, 0, 0, 0);
+        const drop = new LootDrop(reward.petalId, reward.rarity, 0, 0, 0);
         const col = idx % cols;
         const row = Math.floor(idx / cols);
-        const dx = 136 + col * 42;
-        const dy = cy + (row - (rows - 1) * 0.5) * 42;
+        const dx = 122 + col * 38;
+        const dy = cy + (row - (rows - 1) * 0.5) * 38;
         drop.position.x = dx;
         drop.position.y = dy;
         this.activeDrops.push(drop);

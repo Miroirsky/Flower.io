@@ -5,22 +5,31 @@ import type { Rarity } from './rarities';
 
 export type EnemyTypeId = string;
 
-export interface EditableLootDropRule {
+export interface EditableLootRewardOption {
   petalId: PetalTypeId;
   rarity: Rarity;
-  /** Independent drop probability in [0, 1]. */
-  chance: number;
-  /** Number of drops spawned when this roll succeeds (defaults to 1). */
-  quantity?: number;
+  /** Exact number of petals dropped when this reward option is selected. */
+  quantity: number;
 }
 
-export interface LootDropRule {
+export interface EditableLootRewardTable {
+  /** Independent roll probability in [0, 1]. */
+  chance: number;
+  /** Possible rewards; when this table succeeds, exactly one option is chosen at random. */
+  rewards: EditableLootRewardOption[];
+}
+
+export interface LootRewardOption {
   readonly petalId: PetalTypeId;
   readonly rarity: Rarity;
-  /** Independent drop probability in [0, 1]. */
-  readonly chance: number;
-  /** Number of drops spawned when this roll succeeds. */
   readonly quantity: number;
+}
+
+export interface LootRewardTable {
+  /** Independent roll probability in [0, 1]. */
+  readonly chance: number;
+  /** Possible rewards; if this table succeeds, exactly one is selected uniformly at random. */
+  readonly rewards: readonly LootRewardOption[];
 }
 
 export interface EnemyAbdomenSpec {
@@ -49,7 +58,7 @@ export interface EditableEnemyConfig {
   wanderDurationMax: number;
   idleDurationMin: number;
   idleDurationMax: number;
-  lootTable: EditableLootDropRule[];
+  lootTables: EditableLootRewardTable[];
 }
 
 export interface EnemyDefinition {
@@ -74,8 +83,8 @@ export interface EnemyDefinition {
   /** Duration range (seconds) for an idle pause phase. */
   readonly idleDurationMin: number;
   readonly idleDurationMax: number;
-  /** Independent loot drop chances rolled on death. */
-  readonly lootTable: readonly LootDropRule[];
+  /** Independent reward tables rolled on death (multiple tables can succeed simultaneously). */
+  readonly lootTables: readonly LootRewardTable[];
 }
 
 export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = {};
@@ -108,11 +117,13 @@ function buildEnemyDefinition(
     wanderDurationMax: raw.wanderDurationMax,
     idleDurationMin: raw.idleDurationMin,
     idleDurationMax: raw.idleDurationMax,
-    lootTable: raw.lootTable.map((rule) => ({
-      petalId: rule.petalId,
-      rarity: rule.rarity,
-      chance: rule.chance,
-      quantity: Math.max(1, Math.floor(rule.quantity ?? 1)),
+    lootTables: (raw.lootTables ?? []).map((table) => ({
+      chance: Math.max(0, Math.min(1, table.chance)),
+      rewards: (table.rewards ?? []).map((opt) => ({
+        petalId: opt.petalId,
+        rarity: opt.rarity,
+        quantity: Math.max(1, Math.floor(opt.quantity ?? 1)),
+      })),
     })),
   };
 }
@@ -127,6 +138,41 @@ export function applyEnemiesConfig(
   for (const [key, raw] of Object.entries(enemies)) {
     ENEMY_DEFINITIONS[key] = buildEnemyDefinition(key, raw);
   }
+}
+
+/**
+ * Rolls every reward table independently.
+ * - Multiple tables may succeed on the same kill.
+ * - Each succeeding table selects exactly ONE reward option uniformly at random.
+ * - Failed tables drop nothing.
+ */
+export function rollEnemyLootTables(
+  lootTables: readonly LootRewardTable[],
+  rng: () => number = Math.random,
+): LootRewardOption[] {
+  const rolled: LootRewardOption[] = [];
+
+  for (const table of lootTables) {
+    if (table.chance <= 0 || table.rewards.length === 0) {
+      continue;
+    }
+    if (rng() < table.chance) {
+      const index = Math.min(
+        table.rewards.length - 1,
+        Math.max(0, Math.floor(rng() * table.rewards.length)),
+      );
+      const selected = table.rewards[index];
+      if (selected && selected.quantity > 0) {
+        rolled.push({
+          petalId: selected.petalId,
+          rarity: selected.rarity,
+          quantity: Math.max(1, Math.floor(selected.quantity)),
+        });
+      }
+    }
+  }
+
+  return rolled;
 }
 
 // Initialize from built-in values/enemies.ts defaults

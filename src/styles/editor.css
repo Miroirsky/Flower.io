@@ -573,7 +573,7 @@
   text-align: center;
 }
 
-/* Drops Editor List */
+/* Drops Editor List (Independent Reward Tables) */
 .editor-drops-header {
   display: flex;
   align-items: center;
@@ -581,20 +581,61 @@
   gap: 8px;
 }
 
-.editor-drops-list {
+.editor-loot-tables-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.editor-loot-table-card {
+  background-color: #321c50;
+  border: 3.5px solid #23113a;
+  border-radius: 7px;
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.editor-loot-table-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 5px;
+  border-bottom: 2.5px solid #26143f;
+}
+
+.editor-loot-table-title {
+  font-size: 13.5px;
+  color: #f5dc52;
+  -webkit-text-stroke: 2.8px #1e1e1e;
+}
+
+.editor-or-divider {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #cfb3ff;
+  -webkit-text-stroke: 2.2px #1e1e1e;
+  margin: -2px 0;
+}
+
+.editor-drops-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .editor-drop-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  background-color: #321c50;
-  border: 3px solid #24123b;
+  background-color: #291642;
+  border: 2.5px solid #1e0e33;
   border-radius: 6px;
-  padding: 6px 7px;
+  padding: 5px 6px;
 }
 
 .editor-drop-select {
