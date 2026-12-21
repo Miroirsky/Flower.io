@@ -7,11 +7,11 @@ import type { InventoryManager } from './InventoryManager';
 
 const DAISY_PETAL_ID = 'custom_petal';
 /** Max distance (world units) from the player within which Daisy detects and follows enemies. */
-const DAISY_DETECTION_RADIUS = 6.5;
+const DAISY_DETECTION_RADIUS = 4.5;
 /** Max distance (world units) a Daisy can travel away from the player while following an enemy. */
 const DAISY_MAX_RANGE_FROM_PLAYER = 7.5;
 /** Homing speed (world units/sec) when a Daisy is following a targeted enemy. */
-const DAISY_CHASE_SPEED = 8.0;
+const DAISY_CHASE_SPEED = 10.0;
 /** Exponential smoothing rate when returning to the normal orbit slot. */
 const DAISY_RETURN_SMOOTHING = 6.0;
 
