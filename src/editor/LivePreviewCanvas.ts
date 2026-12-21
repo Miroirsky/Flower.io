@@ -178,6 +178,7 @@ export class LivePreviewCanvas {
         rarity,
       });
       const drop = new LootDrop(scene.petalId, rarity, 0, 0, 0);
+      drop.update(1);
 
       this.activePlayer = player;
       this.activePetal = petal;
@@ -211,6 +212,7 @@ export class LivePreviewCanvas {
       if (!petalId || !RARITY_META[scene.rarity]) return;
 
       const drop = new LootDrop(petalId, scene.rarity, 0, 0, 0);
+      drop.update(1);
       this.activeDrops = [drop];
       this.disposables.push(drop);
       this.sceneRoot.addChild(drop.view);
@@ -257,6 +259,7 @@ export class LivePreviewCanvas {
           return;
         }
         const drop = new LootDrop(reward.petalId, reward.rarity, 0, 0, 0);
+        drop.update(1);
         const col = idx % cols;
         const row = Math.floor(idx / cols);
         const dx = 122 + col * 38;

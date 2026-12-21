@@ -123,11 +123,18 @@ function standaloneHtmlPlugin(targetFileName: 'index.html' | 'editor.html'): Plu
       // Escape closing script tags inside the JS bundle
       const safeJs = jsCode.replace(/<\/script>/gi, '<\\/script>');
 
-      // Inject inline styles into <head> and classic IIFE script at end of <body>
+      // Inject inline styles into <head> and classic IIFE script at end of <body>.
+      // Use function replacers so $-patterns ($&, $`, $') inside bundled JS/CSS are never expanded.
       if (cssCode) {
-        html = html.replace('</head>', `  <style>\n${cssCode}\n  </style>\n</head>`);
+        html = html.replace(
+          '</head>',
+          () => `  <style>\n${cssCode}\n  </style>\n</head>`,
+        );
       }
-      html = html.replace('</body>', `  <script>\n${safeJs}\n  </script>\n</body>`);
+      html = html.replace(
+        '</body>',
+        () => `  <script>\n${safeJs}\n  </script>\n</body>`,
+      );
 
       htmlAsset.source = html;
       finalHtml = html;

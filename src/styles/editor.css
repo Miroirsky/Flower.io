@@ -151,15 +151,15 @@
 
 .editor-tab-btn {
   flex: 1;
-  min-width: 68px;
+  min-width: 60px;
   height: 34px;
-  padding: 0 8px;
+  padding: 0 5px;
   border-radius: 6px;
   background-color: #5a388a;
   border: 3.5px solid #3a205f;
   font-family: inherit;
-  font-size: 13.5px;
-  -webkit-text-stroke: 3px #1e1e1e;
+  font-size: 13px;
+  -webkit-text-stroke: 2.8px #1e1e1e;
   cursor: pointer;
   white-space: nowrap;
   transition: filter 0.1s ease, transform 0.08s ease, background-color 0.1s ease;
@@ -661,7 +661,7 @@
 }
 
 .editor-drop-qty {
-  width: 48px;
+  width: 58px;
   height: 30px;
   padding: 0 5px;
   font-size: 12.5px;
