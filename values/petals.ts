@@ -9,8 +9,8 @@ export const PETAL_ORBIT_RADIUS = 1.15;
 /** Orbit rotation speed in degrees per second. */
 export const PETAL_ROTATION_SPEED_DEG_PER_SEC = 30;
 
-/** Duration (seconds) of the pop-in scale animation when a petal respawns. */
-export const PETAL_RESPAWN_POP_DURATION = 0.12;
+/** Duration (seconds) of the spawn animation as a petal travels from the player to its orbit position. */
+export const PETAL_RESPAWN_POP_DURATION = 0.24;
 
 /** Starting equipped petals used only when no saved inventory exists (null = empty slot). */
 export const STARTING_EQUIPPED_PETALS = [

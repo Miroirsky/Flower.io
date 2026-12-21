@@ -25,7 +25,7 @@ export class Petal {
   private alive = true;
   private destroyed = false;
   private cooldownRemaining = 0;
-  private respawnAnimElapsed: number = GAME_CONFIG.petals.respawnPopDuration;
+  private respawnAnimElapsed = 0;
   private rarityStarSprite: Sprite | null = null;
   private rarityStarBaseScale = 1;
 
@@ -100,6 +100,17 @@ export class Petal {
     return this.definition.cooldown;
   }
 
+  /** Eased [0..1] progress of the spawn animation from player center to orbit position. */
+  public getSpawnProgress(): number {
+    const duration = GAME_CONFIG.petals.respawnPopDuration;
+    if (duration <= 0) {
+      return 1;
+    }
+    const t = Math.max(0, Math.min(1, this.respawnAnimElapsed / duration));
+    const inv = 1 - t;
+    return 1 - inv * inv * inv;
+  }
+
   /** Final damage = base petal damage * instance rarity multiplier. */
   public getDamage(): number {
     return computePetalDamage(this.definition.id, this.item.rarity);
@@ -148,10 +159,8 @@ export class Petal {
     const screenX = centerX + (this.worldPosition.x - cameraX) * pixelsPerWorldUnit;
     const screenY = centerY + (this.worldPosition.y - cameraY) * pixelsPerWorldUnit;
 
-    const popDuration = GAME_CONFIG.petals.respawnPopDuration;
-    const popProgress =
-      popDuration > 0 ? this.respawnAnimElapsed / popDuration : 1;
-    const popScale = 0.35 + 0.65 * popProgress;
+    const spawnProgress = this.getSpawnProgress();
+    const popScale = 0.4 + 0.6 * spawnProgress;
     const scale = (pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * popScale;
 
     this.view.visible = this.alive;

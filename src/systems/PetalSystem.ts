@@ -59,8 +59,9 @@ export class PetalSystem {
       petal.update(deltaTime);
 
       const angle = this.orbitAngle + i * angleStep;
-      const worldX = player.position.x + Math.cos(angle) * orbitRadius;
-      const worldY = player.position.y + Math.sin(angle) * orbitRadius;
+      const currentRadius = orbitRadius * petal.getSpawnProgress();
+      const worldX = player.position.x + Math.cos(angle) * currentRadius;
+      const worldY = player.position.y + Math.sin(angle) * currentRadius;
 
       petal.setWorldPosition(worldX, worldY);
       petal.syncVisuals(
