@@ -138,6 +138,12 @@ export function generatePetalsTs(snapshot: GameConfigSnapshot): string {
     lines.push(`    rotation: ${formatNum(p.rotation)},`);
     lines.push(`    offset: ${formatNum(p.offset)},`);
     lines.push(`    size: ${formatNum(p.size)},`);
+    lines.push('    collisionBox: {');
+    lines.push(`      offsetX: ${formatNum(p.collisionBox.offsetX)},`);
+    lines.push(`      offsetY: ${formatNum(p.collisionBox.offsetY)},`);
+    lines.push(`      width: ${formatNum(p.collisionBox.width)},`);
+    lines.push(`      height: ${formatNum(p.collisionBox.height)},`);
+    lines.push('    },');
     lines.push(`    fillColor: '${escapeSingleQuotes(p.fillColor)}',`);
     lines.push(`    outlineColor: '${escapeSingleQuotes(p.outlineColor)}',`);
     lines.push(`    outlineWidth: ${formatNum(p.outlineWidth)},`);

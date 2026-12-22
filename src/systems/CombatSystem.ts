@@ -1,10 +1,48 @@
-import { distance } from '../utils/math';
+import type { PetalCollisionBox } from '../data/petals';
 import type { EnemySystem } from './EnemySystem';
 import type { PetalSystem } from './PetalSystem';
+
+/**
+ * Tests intersection between a petal's oriented rectangular collision box and a circular enemy.
+ * The box is defined in petal-local space (offsetX, offsetY, width, height) and rotated by boxAngleRad.
+ */
+function intersectsOrientedBoxCircle(
+  petalX: number,
+  petalY: number,
+  box: Readonly<PetalCollisionBox>,
+  boxAngleRad: number,
+  circleX: number,
+  circleY: number,
+  circleRadius: number,
+): boolean {
+  const dx = circleX - petalX;
+  const dy = circleY - petalY;
+
+  // Transform enemy center into petal-local space (un-rotate by -boxAngleRad)
+  const cos = Math.cos(-boxAngleRad);
+  const sin = Math.sin(-boxAngleRad);
+  const localX = dx * cos - dy * sin;
+  const localY = dx * sin + dy * cos;
+
+  const halfW = box.width * 0.5;
+  const halfH = box.height * 0.5;
+  const minX = box.offsetX - halfW;
+  const maxX = box.offsetX + halfW;
+  const minY = box.offsetY - halfH;
+  const maxY = box.offsetY + halfH;
+
+  const closestX = Math.max(minX, Math.min(localX, maxX));
+  const closestY = Math.max(minY, Math.min(localY, maxY));
+
+  const distX = localX - closestX;
+  const distY = localY - closestY;
+  return distX * distX + distY * distY <= circleRadius * circleRadius;
+}
 
 export class CombatSystem {
   /**
    * Resolves automatic contact damage between equipped orbiting petals and enemies.
+   * Uses each petal's configured oriented rectangular collision box.
    * On contact, deals the petal's configured damage, destroys the petal (starting cooldown),
    * and triggers enemy death + loot rolls if enemy HP reaches 0.
    */
@@ -26,7 +64,8 @@ export class CombatSystem {
 
       const px = petal.worldPosition.x;
       const py = petal.worldPosition.y;
-      const petalRadius = petal.definition.radius;
+      const box = petal.definition.collisionBox;
+      const boxAngle = petal.getCollisionBoxRotation();
 
       // Iterate backward safely in case enemy death removes from the enemies array
       for (let i = enemies.length - 1; i >= 0; i--) {
@@ -35,8 +74,17 @@ export class CombatSystem {
           continue;
         }
 
-        const hitDist = petalRadius + enemy.radius;
-        if (distance(px, py, enemy.position.x, enemy.position.y) <= hitDist) {
+        if (
+          intersectsOrientedBoxCircle(
+            px,
+            py,
+            box,
+            boxAngle,
+            enemy.position.x,
+            enemy.position.y,
+            enemy.radius,
+          )
+        ) {
           const killed = enemy.takeDamage(petal.getDamage());
           petal.triggerDestroy();
 

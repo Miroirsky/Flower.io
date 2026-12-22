@@ -113,6 +113,12 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
       rotation: raw.rotation,
       offset: raw.offset,
       size: raw.size,
+      collisionBox: {
+        offsetX: raw.collisionBox.offsetX,
+        offsetY: raw.collisionBox.offsetY,
+        width: raw.collisionBox.width,
+        height: raw.collisionBox.height,
+      },
       fillColor: raw.fillColor,
       outlineColor: raw.outlineColor,
       outlineWidth: raw.outlineWidth,
@@ -279,12 +285,19 @@ export function sanitizeConfigSnapshot(
         rotation: 0,
         offset: 1.15,
         size: 0.44,
+        collisionBox: {
+          offsetX: 0,
+          offsetY: 0,
+          width: 0.44,
+          height: 0.44,
+        },
         fillColor: '#ffdf3b',
         outlineColor: '#cbb12d',
         outlineWidth: 0.055,
         tip: 'A custom flower petal.',
         description: 'A newly discovered flower petal.',
       };
+      const rawBox = isPlainObject(entry.collisionBox) ? entry.collisionBox : null;
       petals[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
         damage: toFiniteNumber(entry.damage, def.damage, 0, 100000),
@@ -293,6 +306,12 @@ export function sanitizeConfigSnapshot(
         rotation: toFiniteNumber(entry.rotation, def.rotation, -360, 360),
         offset: toFiniteNumber(entry.offset, def.offset, 0, 10),
         size: toFiniteNumber(entry.size, def.size, 0.05, 6),
+        collisionBox: {
+          offsetX: toFiniteNumber(rawBox?.offsetX, def.collisionBox.offsetX, -5, 5),
+          offsetY: toFiniteNumber(rawBox?.offsetY, def.collisionBox.offsetY, -5, 5),
+          width: toFiniteNumber(rawBox?.width, def.collisionBox.width, 0.04, 6),
+          height: toFiniteNumber(rawBox?.height, def.collisionBox.height, 0.04, 6),
+        },
         fillColor: toColorHex(entry.fillColor, def.fillColor),
         outlineColor: toColorHex(entry.outlineColor, def.outlineColor),
         outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.005, 1),

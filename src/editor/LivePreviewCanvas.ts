@@ -205,6 +205,7 @@ export class LivePreviewCanvas {
 
       player.syncVisuals(cx - 34, cy, ppu);
       petal.setWorldPosition(orbitR, 0);
+      petal.setShowCollisionBox(scene.kind === 'petal');
       petal.syncVisuals(0, 0, cx - 34, cy, ppu, 0);
       drop.position.x = 0;
       drop.position.y = 0;

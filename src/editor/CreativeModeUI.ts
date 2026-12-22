@@ -24,6 +24,7 @@ import {
 import { ExportModal } from './ExportModal';
 import { LivePreviewCanvas } from './LivePreviewCanvas';
 import { MapEditorWidget } from './MapEditorWidget';
+import { PetalCollisionEditorWidget } from './PetalCollisionEditorWidget';
 import { RewardTablePreview } from './RewardTablePreview';
 
 type EditorTabId =
@@ -71,6 +72,7 @@ export class CreativeModeUI {
   private readonly livePreview: LivePreviewCanvas;
   private readonly exportModal: ExportModal;
   private mapEditorWidget: MapEditorWidget | null = null;
+  private petalCollisionEditor: PetalCollisionEditorWidget | null = null;
   private readonly overviewDropPreviews: RewardTablePreview[] = [];
   private readonly tableDropPreviews: RewardTablePreview[] = [];
 
@@ -251,6 +253,12 @@ export class CreativeModeUI {
       this.updateLivePreview();
       this.syncActiveDropPreviews();
       this.mapEditorWidget?.syncFromLiveMap();
+      if (this.petalCollisionEditor && this.selectedPetalId) {
+        const updatedPetal = configStore.getDraftSnapshot().petals[this.selectedPetalId];
+        if (updatedPetal) {
+          this.petalCollisionEditor.updatePetal(updatedPetal);
+        }
+      }
     });
 
     void detectSaveCapabilities().then((caps) => {
@@ -295,6 +303,8 @@ export class CreativeModeUI {
     this.unsubscribeConfig();
     this.mapEditorWidget?.destroy();
     this.mapEditorWidget = null;
+    this.petalCollisionEditor?.destroy();
+    this.petalCollisionEditor = null;
     this.clearOverviewDropPreviews();
     this.clearTableDropPreviews();
     this.livePreview.destroy();
@@ -562,6 +572,8 @@ export class CreativeModeUI {
     this.clearTableDropPreviews();
     this.mapEditorWidget?.destroy();
     this.mapEditorWidget = null;
+    this.petalCollisionEditor?.destroy();
+    this.petalCollisionEditor = null;
     this.contentArea.replaceChildren();
     const draft = configStore.getDraftSnapshot();
 
@@ -1236,6 +1248,12 @@ export class CreativeModeUI {
             rotation: 0,
             offset: 1.15,
             size: 0.44,
+            collisionBox: {
+              offsetX: 0,
+              offsetY: 0,
+              width: 0.44,
+              height: 0.44,
+            },
             fillColor: '#66d9ff',
             outlineColor: '#2c8cb0',
             outlineWidth: 0.055,
@@ -1447,7 +1465,23 @@ export class CreativeModeUI {
       }),
     );
 
-    this.contentArea.append(selectorBar, card);
+    const hitboxCard = document.createElement('div');
+    hitboxCard.className = 'editor-card';
+    hitboxCard.appendChild(createSectionTitle(`Collision Box Editor (${petal.name})`));
+    this.petalCollisionEditor = new PetalCollisionEditorWidget({
+      petalId: pid,
+      petal,
+      onChange: (nextBox) => {
+        configStore.updateDraft((d) => {
+          if (d.petals[pid]) {
+            d.petals[pid].collisionBox = { ...nextBox };
+          }
+        });
+      },
+    });
+    hitboxCard.appendChild(this.petalCollisionEditor.element);
+
+    this.contentArea.append(selectorBar, hitboxCard, card);
   }
 
   // =========================================================================

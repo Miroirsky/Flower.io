@@ -36,6 +36,7 @@ export class Petal {
   private rarityStarBaseScale = 1;
   private petalSprite: Sprite | null = null;
   private fallbackBody: Graphics | null = null;
+  private collisionBoxDebug: Graphics | null = null;
   private lastOrbitAngle = 0;
 
   constructor(item: InventoryItem) {
@@ -227,6 +228,47 @@ export class Petal {
     this.worldPosition.y = y;
   }
 
+  /** Returns the petal's current orbit angle (radians) around the player. */
+  public getOrbitAngle(): number {
+    return this.lastOrbitAngle;
+  }
+
+  /** Returns the world-space rotation (radians) of the petal's collision box. */
+  public getCollisionBoxRotation(): number {
+    return this.lastOrbitAngle + Math.PI * 0.5;
+  }
+
+  /** Toggles a visual preview of the petal's rectangular collision box (used in Creative Mode preview). */
+  public setShowCollisionBox(show: boolean): void {
+    if (!show) {
+      if (this.collisionBoxDebug) {
+        this.view.removeChild(this.collisionBoxDebug);
+        this.collisionBoxDebug.destroy();
+        this.collisionBoxDebug = null;
+      }
+      return;
+    }
+
+    if (!this.collisionBoxDebug) {
+      this.collisionBoxDebug = new Graphics();
+      this.view.addChild(this.collisionBoxDebug);
+    }
+
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const box = this.definition.collisionBox;
+    const x = (box.offsetX - box.width * 0.5) * s;
+    const y = (box.offsetY - box.height * 0.5) * s;
+    const w = box.width * s;
+    const h = box.height * s;
+
+    this.collisionBoxDebug.clear();
+    this.collisionBoxDebug
+      .rect(x, y, w, h)
+      .fill({ color: 0x38f2ff, alpha: 0.2 })
+      .stroke({ color: 0x38f2ff, width: 3.5, alpha: 0.95 });
+    this.collisionBoxDebug.rotation = this.getCollisionBoxRotation();
+  }
+
   public syncVisuals(
     cameraX: number,
     cameraY: number,
@@ -254,6 +296,10 @@ export class Petal {
         (this.definition.rotation * Math.PI) / 180;
     }
 
+    if (this.collisionBoxDebug) {
+      this.collisionBoxDebug.rotation = orbitAngle + Math.PI * 0.5;
+    }
+
     if (this.rarityStarSprite) {
       const { rotation, pulseScale } = computeRarityStarAnimation(
         performance.now() * 0.001,
@@ -268,6 +314,7 @@ export class Petal {
     this.rarityStarSprite = null;
     this.petalSprite = null;
     this.fallbackBody = null;
+    this.collisionBoxDebug = null;
     this.view.destroy({ children: true, texture: false });
   }
 }

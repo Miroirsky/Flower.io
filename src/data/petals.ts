@@ -4,6 +4,17 @@ import { getRarityDamageMultiplier, type Rarity } from './rarities';
 
 export type PetalTypeId = string;
 
+export interface PetalCollisionBox {
+  /** Horizontal offset of the box center from the petal center (world units). */
+  offsetX: number;
+  /** Vertical offset of the box center from the petal center (world units). */
+  offsetY: number;
+  /** Width of the collision box (world units). */
+  width: number;
+  /** Height of the collision box (world units). */
+  height: number;
+}
+
 export interface EditablePetalConfig {
   name: string;
   damage: number;
@@ -15,6 +26,8 @@ export interface EditablePetalConfig {
   offset: number;
   /** Rendered visual dimensions in world units. */
   size: number;
+  /** Rectangular collision box in petal-local world units (rotates with the petal). */
+  collisionBox: PetalCollisionBox;
   fillColor: string;
   outlineColor: string;
   outlineWidth: number;
@@ -29,7 +42,7 @@ export interface PetalDefinition {
   readonly damage: number;
   /** Respawn cooldown in seconds after being destroyed. */
   readonly cooldown: number;
-  /** Collision radius in world units. */
+  /** Legacy/reference radius in world units. */
   readonly radius: number;
   /** Visual sprite rotation angle in degrees (relative to outward radial orientation). */
   readonly rotation: number;
@@ -37,6 +50,8 @@ export interface PetalDefinition {
   readonly offset: number;
   /** Rendered visual dimensions in world units. */
   readonly size: number;
+  /** Rectangular collision box in petal-local world units (rotates with the petal). */
+  readonly collisionBox: Readonly<PetalCollisionBox>;
   /** Fill color of the petal orb (PixiJS hex). */
   readonly fillColor: number;
   /** Outline color of the petal orb (PixiJS hex). */
@@ -59,6 +74,21 @@ function buildPetalDefinition(
   id: PetalTypeId,
   raw: EditablePetalConfig,
 ): PetalDefinition {
+  const defaultBoxSize = Math.max(0.05, raw.radius * 2);
+  const rawBox = raw.collisionBox;
+  const collisionBox: PetalCollisionBox = {
+    offsetX: Number.isFinite(rawBox?.offsetX) ? rawBox.offsetX : 0,
+    offsetY: Number.isFinite(rawBox?.offsetY) ? rawBox.offsetY : 0,
+    width:
+      Number.isFinite(rawBox?.width) && rawBox.width > 0
+        ? rawBox.width
+        : defaultBoxSize,
+    height:
+      Number.isFinite(rawBox?.height) && rawBox.height > 0
+        ? rawBox.height
+        : defaultBoxSize,
+  };
+
   return {
     id,
     name: raw.name,
@@ -68,6 +98,7 @@ function buildPetalDefinition(
     rotation: Number.isFinite(raw.rotation) ? raw.rotation : 0,
     offset: Number.isFinite(raw.offset) ? raw.offset : PETAL_ORBIT_RADIUS,
     size: Number.isFinite(raw.size) && raw.size > 0 ? raw.size : raw.radius * 2,
+    collisionBox,
     fillColor: hexToNumber(raw.fillColor),
     outlineColor: hexToNumber(raw.outlineColor),
     fillCss: raw.fillColor,
