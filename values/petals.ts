@@ -30,8 +30,8 @@ export const STARTING_INVENTORY_PETALS = [
 export const PETALS = {
   sunflower: {
     name: 'Sunflower',
-    damage: 1,
-    cooldown: 2.5,
+    damage: 2,
+    cooldown: 3,
     radius: 0.25,
     rotation: 180,
     offset: 0.7,
@@ -51,7 +51,7 @@ export const PETALS = {
   rose: {
     name: 'Rose',
     damage: 0.5,
-    cooldown: 0.75,
+    cooldown: 1,
     radius: 0.17,
     rotation: 180,
     offset: 0.75,
@@ -70,8 +70,8 @@ export const PETALS = {
   },
   custom_petal: {
     name: 'Daisy',
-    damage: 0.1,
-    cooldown: 1,
+    damage: 0.05,
+    cooldown: 0.05,
     radius: 0.125,
     rotation: 0,
     offset: 1.15,
