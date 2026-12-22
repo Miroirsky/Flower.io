@@ -13,6 +13,14 @@ import {
   ENEMY_TURN_SMOOTHING,
 } from '../../values/enemies';
 import {
+  GRASS_COUNT_PER_TILE,
+  GRASS_MAX_WORLD_SIZE,
+  GRASS_MIN_WORLD_SIZE,
+  GRASS_NON_GRASS_EDGE_PADDING,
+  GRASS_OPACITY,
+  GRASS_TINT_COLORS,
+} from '../../values/grass';
+import {
   LOOT_BOB_AMPLITUDE,
   LOOT_BOB_SPEED,
   LOOT_DESPAWN_BUFFER_BEYOND_SCREEN,
@@ -184,6 +192,14 @@ export const GAME_CONFIG = {
     pulseDurationSec: RARITY_STAR_PULSE_DURATION_SEC,
     worldOpacity: RARITY_STAR_WORLD_OPACITY,
     lootOpacity: RARITY_STAR_LOOT_OPACITY,
+  },
+  grass: {
+    countPerTile: Math.max(0, Math.floor(GRASS_COUNT_PER_TILE)),
+    tintColors: GRASS_TINT_COLORS.map(hexToNumber),
+    minWorldSize: GRASS_MIN_WORLD_SIZE,
+    maxWorldSize: GRASS_MAX_WORLD_SIZE,
+    opacity: GRASS_OPACITY,
+    nonGrassEdgePadding: GRASS_NON_GRASS_EDGE_PADDING,
   },
 };
 

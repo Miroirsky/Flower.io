@@ -7,6 +7,7 @@ import {
 import { Player } from '../entities/Player';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
+import { GrassLayer, preloadGrassTextures } from '../rendering/GrassLayer';
 import { MapOverlay } from '../rendering/MapOverlay';
 import { MapTileTexture } from '../rendering/MapTileTexture';
 import { preloadRarityStarTexture } from '../rendering/rarityStar';
@@ -54,6 +55,7 @@ export class Game {
 
   private mapTileTexture: MapTileTexture | null = null;
   private background: Background | null = null;
+  private grassLayer: GrassLayer | null = null;
   private mapOverlay: MapOverlay | null = null;
   private directionArrow: DirectionArrow | null = null;
   private player: Player | null = null;
@@ -94,7 +96,7 @@ export class Game {
 
   public async init(): Promise<void> {
     applyUiTheme();
-    await preloadRarityStarTexture();
+    await Promise.all([preloadRarityStarTexture(), preloadGrassTextures()]);
 
     await this.app.init({
       preference: 'webgl',
@@ -125,6 +127,7 @@ export class Game {
       this.pixelsPerWorldUnit,
       this.mapTileTexture,
     );
+    this.grassLayer = new GrassLayer();
     this.mapOverlay = new MapOverlay(
       this.viewportWidth,
       this.viewportHeight,
@@ -150,8 +153,9 @@ export class Game {
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
 
-    // Scene depth order: background -> loot -> enemies -> arrow -> petals -> player -> bush canopy overlay
+    // Scene depth order: background -> grass -> loot -> enemies -> arrow -> petals -> player -> bush canopy overlay
     this.app.stage.addChild(this.background.view);
+    this.app.stage.addChild(this.grassLayer.view);
     this.app.stage.addChild(this.enemySystem.lootLayer);
     this.app.stage.addChild(this.enemySystem.enemyLayer);
     this.app.stage.addChild(this.directionArrow.view);
@@ -352,6 +356,7 @@ export class Game {
     this.player?.destroy();
     this.directionArrow?.destroy();
     this.mapOverlay?.destroy();
+    this.grassLayer?.destroy();
     this.background?.destroy();
     this.mapTileTexture?.destroy();
     this.app.destroy(true, { children: true });
@@ -475,6 +480,13 @@ export class Game {
 
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
+    this.grassLayer?.update(
+      this.player.position.x,
+      this.player.position.y,
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+    );
     const playerInBush = isCircleOverlappingBush(
       this.player.position.x,
       this.player.position.y,
