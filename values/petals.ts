@@ -38,9 +38,9 @@ export const PETALS = {
     size: 3,
     collisionBox: {
       offsetX: 0,
-      offsetY: -0.06,
+      offsetY: -0.07,
       width: 0.65,
-      height: 1.45,
+      height: 1.42,
     },
     fillColor: '#ffdf3b',
     outlineColor: '#cbb12d',
