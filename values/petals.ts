@@ -31,7 +31,7 @@ export const PETALS = {
   sunflower: {
     name: 'Sunflower',
     damage: 1,
-    cooldown: 1,
+    cooldown: 2.5,
     radius: 0.25,
     rotation: 180,
     offset: 0.7,
@@ -51,7 +51,7 @@ export const PETALS = {
   rose: {
     name: 'Rose',
     damage: 0.5,
-    cooldown: 0.33,
+    cooldown: 0.75,
     radius: 0.17,
     rotation: 180,
     offset: 0.75,
@@ -71,7 +71,7 @@ export const PETALS = {
   custom_petal: {
     name: 'Daisy',
     damage: 0.1,
-    cooldown: 0.12,
+    cooldown: 0.4,
     radius: 0.125,
     rotation: 0,
     offset: 1.15,
