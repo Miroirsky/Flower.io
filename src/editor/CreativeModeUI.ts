@@ -1233,6 +1233,9 @@ export class CreativeModeUI {
             damage: 1.5,
             cooldown: 0.8,
             radius: 0.22,
+            rotation: 0,
+            offset: 1.15,
+            size: 0.44,
             fillColor: '#66d9ff',
             outlineColor: '#2c8cb0',
             outlineWidth: 0.055,
@@ -1316,7 +1319,7 @@ export class CreativeModeUI {
 
     grid.appendChild(
       createNumberField({
-        label: 'Size (Radius)',
+        label: 'Hitbox Radius',
         suffix: 'wu',
         value: petal.radius,
         min: 0.06,
@@ -1325,6 +1328,54 @@ export class CreativeModeUI {
         onChange: (val) => {
           configStore.updateDraft((d) => {
             if (d.petals[pid]) d.petals[pid].radius = val;
+          });
+        },
+      }),
+    );
+
+    grid.appendChild(
+      createNumberField({
+        label: 'Rotation',
+        suffix: '°',
+        value: petal.rotation,
+        min: -360,
+        max: 360,
+        step: 1,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].rotation = val;
+          });
+        },
+      }),
+    );
+
+    grid.appendChild(
+      createNumberField({
+        label: 'Orbit Offset',
+        suffix: 'wu',
+        value: petal.offset,
+        min: 0,
+        max: 10,
+        step: 0.05,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].offset = val;
+          });
+        },
+      }),
+    );
+
+    grid.appendChild(
+      createNumberField({
+        label: 'Visual Size',
+        suffix: 'wu',
+        value: petal.size,
+        min: 0.05,
+        max: 6,
+        step: 0.05,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].size = val;
           });
         },
       }),

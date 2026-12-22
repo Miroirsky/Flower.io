@@ -7,6 +7,11 @@ import {
 import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import {
+  getPetalSpriteTexture,
+  hasPetalSpriteAsset,
+  preloadPetalSpriteTextures,
+} from '../rendering/petalSprites';
+import {
   computeRarityStarAnimation,
   getRarityStarTexture,
   preloadRarityStarTexture,
@@ -29,6 +34,9 @@ export class Petal {
   private respawnAnimElapsed = 0;
   private rarityStarSprite: Sprite | null = null;
   private rarityStarBaseScale = 1;
+  private petalSprite: Sprite | null = null;
+  private fallbackBody: Graphics | null = null;
+  private lastOrbitAngle = 0;
 
   constructor(item: InventoryItem) {
     this.item = item;
@@ -38,23 +46,79 @@ export class Petal {
     this.view = new Container();
 
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
-    const body = new Graphics();
     const outerRadius = this.definition.radius * s;
+
+    if (hasPetalSpriteAsset(this.definition.id)) {
+      this.attachPetalSprite();
+    } else {
+      this.createFallbackCircleBody();
+    }
+
+    this.attachRarityStar(outerRadius);
+    this.view.visible = false;
+  }
+
+  private createFallbackCircleBody(): void {
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const body = new Graphics();
+    const visualRadius = (this.definition.size * 0.5) * s;
     const innerRadius = Math.max(
-      (this.definition.radius - this.definition.outlineWidth) * s,
+      visualRadius - this.definition.outlineWidth * s,
       1,
     );
 
-    // Draw dark outline ring and colored ball interior for crisp, exact hitbox alignment
+    // Draw dark outline ring and colored ball interior for non-sprite petals
     body
-      .circle(0, 0, outerRadius)
+      .circle(0, 0, visualRadius)
       .fill({ color: this.definition.outlineColor })
       .circle(0, 0, innerRadius)
       .fill({ color: this.definition.fillColor });
 
+    this.fallbackBody = body;
     this.view.addChild(body);
-    this.attachRarityStar(outerRadius);
-    this.view.visible = false;
+  }
+
+  private attachPetalSprite(): void {
+    const tex = getPetalSpriteTexture(this.definition.id);
+    if (tex) {
+      this.createPetalSprite(tex);
+      return;
+    }
+
+    // Fallback while texture loads asynchronously (e.g. outside Game.init)
+    this.createFallbackCircleBody();
+    void preloadPetalSpriteTextures().then(() => {
+      if (this.destroyed || this.petalSprite) {
+        return;
+      }
+      const loaded = getPetalSpriteTexture(this.definition.id);
+      if (!loaded) {
+        return;
+      }
+      if (this.fallbackBody) {
+        this.view.removeChild(this.fallbackBody);
+        this.fallbackBody.destroy();
+        this.fallbackBody = null;
+      }
+      this.createPetalSprite(loaded);
+    });
+  }
+
+  private createPetalSprite(texture: Texture): void {
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const sprite = new Sprite(texture);
+    sprite.anchor.set(0.5);
+
+    const texMaxDim = Math.max(texture.width || 1, texture.height || 1);
+    const spriteScale = (this.definition.size * s) / texMaxDim;
+    sprite.scale.set(spriteScale);
+    sprite.rotation =
+      this.lastOrbitAngle +
+      Math.PI * 0.5 +
+      (this.definition.rotation * Math.PI) / 180;
+
+    this.petalSprite = sprite;
+    this.view.addChild(sprite);
   }
 
   private attachRarityStar(outerRadius: number): void {
@@ -169,7 +233,9 @@ export class Petal {
     centerX: number,
     centerY: number,
     pixelsPerWorldUnit: number,
+    orbitAngle = 0,
   ): void {
+    this.lastOrbitAngle = orbitAngle;
     const screenX = centerX + (this.worldPosition.x - cameraX) * pixelsPerWorldUnit;
     const screenY = centerY + (this.worldPosition.y - cameraY) * pixelsPerWorldUnit;
 
@@ -180,6 +246,13 @@ export class Petal {
     this.view.visible = this.alive;
     this.view.position.set(screenX, screenY);
     this.view.scale.set(scale);
+
+    if (this.petalSprite) {
+      this.petalSprite.rotation =
+        orbitAngle +
+        Math.PI * 0.5 +
+        (this.definition.rotation * Math.PI) / 180;
+    }
 
     if (this.rarityStarSprite) {
       const { rotation, pulseScale } = computeRarityStarAnimation(
@@ -193,6 +266,8 @@ export class Petal {
   public destroy(): void {
     this.destroyed = true;
     this.rarityStarSprite = null;
-    this.view.destroy({ children: true });
+    this.petalSprite = null;
+    this.fallbackBody = null;
+    this.view.destroy({ children: true, texture: false });
   }
 }

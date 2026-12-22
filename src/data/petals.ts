@@ -1,4 +1,4 @@
-import { PETALS } from '../../values/petals';
+import { PETAL_ORBIT_RADIUS, PETALS } from '../../values/petals';
 import { hexToNumber } from '../utils/color';
 import { getRarityDamageMultiplier, type Rarity } from './rarities';
 
@@ -9,6 +9,12 @@ export interface EditablePetalConfig {
   damage: number;
   cooldown: number;
   radius: number;
+  /** Visual sprite rotation angle in degrees (relative to outward radial orientation). */
+  rotation: number;
+  /** Distance from the player's center in world units. */
+  offset: number;
+  /** Rendered visual dimensions in world units. */
+  size: number;
   fillColor: string;
   outlineColor: string;
   outlineWidth: number;
@@ -23,8 +29,14 @@ export interface PetalDefinition {
   readonly damage: number;
   /** Respawn cooldown in seconds after being destroyed. */
   readonly cooldown: number;
-  /** Collision and visual radius in world units. */
+  /** Collision radius in world units. */
   readonly radius: number;
+  /** Visual sprite rotation angle in degrees (relative to outward radial orientation). */
+  readonly rotation: number;
+  /** Distance from the player's center in world units. */
+  readonly offset: number;
+  /** Rendered visual dimensions in world units. */
+  readonly size: number;
   /** Fill color of the petal orb (PixiJS hex). */
   readonly fillColor: number;
   /** Outline color of the petal orb (PixiJS hex). */
@@ -53,6 +65,9 @@ function buildPetalDefinition(
     damage: raw.damage,
     cooldown: raw.cooldown,
     radius: raw.radius,
+    rotation: Number.isFinite(raw.rotation) ? raw.rotation : 0,
+    offset: Number.isFinite(raw.offset) ? raw.offset : PETAL_ORBIT_RADIUS,
+    size: Number.isFinite(raw.size) && raw.size > 0 ? raw.size : raw.radius * 2,
     fillColor: hexToNumber(raw.fillColor),
     outlineColor: hexToNumber(raw.outlineColor),
     fillCss: raw.fillColor,

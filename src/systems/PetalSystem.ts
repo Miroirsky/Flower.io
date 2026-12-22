@@ -78,7 +78,10 @@ export class PetalSystem {
 
       const angle = this.orbitAngle + i * angleStep;
       const spawnProgress = petal.getSpawnProgress();
-      const currentRadius = orbitRadius * spawnProgress;
+      const petalOrbitRadius = Number.isFinite(petal.definition.offset)
+        ? petal.definition.offset
+        : orbitRadius;
+      const currentRadius = petalOrbitRadius * spawnProgress;
       const orbitX = player.position.x + Math.cos(angle) * currentRadius;
       const orbitY = player.position.y + Math.sin(angle) * currentRadius;
 
@@ -107,6 +110,7 @@ export class PetalSystem {
         centerX,
         centerY,
         pixelsPerWorldUnit,
+        angle,
       );
     }
   }

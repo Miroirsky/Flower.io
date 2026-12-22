@@ -8,6 +8,7 @@ import { LootDrop } from '../entities/LootDrop';
 import { Petal } from '../entities/Petal';
 import { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
+import { preloadPetalSpriteTextures } from '../rendering/petalSprites';
 import { preloadRarityStarTexture } from '../rendering/rarityStar';
 
 export type PreviewSceneSpec =
@@ -86,7 +87,10 @@ export class LivePreviewCanvas {
 
   private async boot(): Promise<void> {
     try {
-      await preloadRarityStarTexture();
+      await Promise.all([
+        preloadRarityStarTexture(),
+        preloadPetalSpriteTextures(),
+      ]);
       await this.app.init({
         width: this.width,
         height: this.height,
@@ -189,18 +193,19 @@ export class LivePreviewCanvas {
 
       // Subtle orbit guide ring
       const orbitRing = new Graphics();
+      const orbitR = petalDef.offset ?? GAME_CONFIG.petals.orbitRadius;
       const ppu = Math.max(28, Math.min(44, 38 / Math.max(1, petalDef.radius / 0.35)));
       this.activePpu = ppu;
 
       orbitRing
-        .circle(cx - 34, cy, GAME_CONFIG.petals.orbitRadius * ppu)
+        .circle(cx - 34, cy, orbitR * ppu)
         .stroke({ width: 1.5, color: 0xffffff, alpha: 0.25 });
       this.sceneRoot.addChild(orbitRing, drop.view, petal.view, player.view);
       this.disposables.push({ destroy: () => orbitRing.destroy() });
 
       player.syncVisuals(cx - 34, cy, ppu);
-      petal.setWorldPosition(GAME_CONFIG.petals.orbitRadius, 0);
-      petal.syncVisuals(0, 0, cx - 34, cy, ppu);
+      petal.setWorldPosition(orbitR, 0);
+      petal.syncVisuals(0, 0, cx - 34, cy, ppu, 0);
       drop.position.x = 0;
       drop.position.y = 0;
       drop.syncVisuals(0, 0, cx + 68, cy, ppu * 1.35);
@@ -291,12 +296,13 @@ export class LivePreviewCanvas {
       this.activePlayer
     ) {
       const angle = this.elapsed * 1.4;
-      const orbitR = GAME_CONFIG.petals.orbitRadius;
+      const orbitR =
+        this.activePetal.definition.offset ?? GAME_CONFIG.petals.orbitRadius;
       this.activePetal.setWorldPosition(
         Math.cos(angle) * orbitR,
         Math.sin(angle) * orbitR,
       );
-      this.activePetal.syncVisuals(0, 0, cx - 34, cy, this.activePpu);
+      this.activePetal.syncVisuals(0, 0, cx - 34, cy, this.activePpu, angle);
 
       const drop = this.activeDrops[0];
       if (drop) {

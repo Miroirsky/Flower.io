@@ -135,6 +135,9 @@ export function generatePetalsTs(snapshot: GameConfigSnapshot): string {
     lines.push(`    damage: ${formatNum(p.damage)},`);
     lines.push(`    cooldown: ${formatNum(p.cooldown)},`);
     lines.push(`    radius: ${formatNum(p.radius)},`);
+    lines.push(`    rotation: ${formatNum(p.rotation)},`);
+    lines.push(`    offset: ${formatNum(p.offset)},`);
+    lines.push(`    size: ${formatNum(p.size)},`);
     lines.push(`    fillColor: '${escapeSingleQuotes(p.fillColor)}',`);
     lines.push(`    outlineColor: '${escapeSingleQuotes(p.outlineColor)}',`);
     lines.push(`    outlineWidth: ${formatNum(p.outlineWidth)},`);
