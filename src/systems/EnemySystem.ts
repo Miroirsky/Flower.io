@@ -1,9 +1,15 @@
 import { Container } from 'pixi.js';
 import {
   ENEMY_DEFINITIONS,
-  rollEnemyLootTables,
+  rollEnemyDrops,
   type EnemyTypeId,
 } from '../data/enemies';
+import {
+  DEFAULT_PETAL_RARITY,
+  getEnemyRaritySizeMultiplier,
+  rollEnemySpawnRarity,
+  type Rarity,
+} from '../data/rarities';
 import {
   isCircleOnNormalTile,
   MAP_GRID_SIZE,
@@ -433,10 +439,19 @@ export class EnemySystem {
 
       let enemy = this.clientEnemiesById.get(state.id);
       if (!enemy) {
-        enemy = new Enemy(state.id, state.typeId, state.x, state.y);
+        enemy = new Enemy(
+          state.id,
+          state.typeId,
+          state.x,
+          state.y,
+          undefined,
+          undefined,
+          state.rarity ?? DEFAULT_PETAL_RARITY,
+        );
         enemy.isChainSegment = state.isChainSegment;
         enemy.chainId = state.chainId;
         enemy.radius = state.radius;
+        enemy.maxHp = state.maxHp;
         enemy.setFacingAngle(state.facingAngle);
         this.clientEnemiesById.set(state.id, enemy);
         this.enemyLayer.addChild(enemy.view);
@@ -651,13 +666,14 @@ export class EnemySystem {
       out[i] = {
         id: enemy.id,
         typeId: enemy.getTypeId(),
+        rarity: enemy.rarity,
         x: enemy.position.x,
         y: enemy.position.y,
         vx: enemy.velocity.x,
         vy: enemy.velocity.y,
         facingAngle: enemy.getFacingAngle(),
         hp: enemy.getHp(),
-        maxHp: enemy.definition.maxHp,
+        maxHp: enemy.maxHp,
         radius: enemy.radius,
         isChainSegment: enemy.isChainSegment,
         chainId: enemy.chainId,
@@ -1058,7 +1074,7 @@ export class EnemySystem {
       for (const group of groups) {
         const baseAngle = Math.random() * Math.PI * 2;
         let dropIndex = 0;
-        const rolledRewards = rollEnemyLootTables(enemy.definition.lootTables);
+        const rolledRewards = rollEnemyDrops(enemy.definition.drops, enemy.rarity);
         for (const reward of rolledRewards) {
           for (let q = 0; q < reward.quantity; q++) {
             const angle =
@@ -1098,7 +1114,7 @@ export class EnemySystem {
     const baseAngle = Math.random() * Math.PI * 2;
     let dropIndex = 0;
 
-    const rolledRewards = rollEnemyLootTables(enemy.definition.lootTables);
+    const rolledRewards = rollEnemyDrops(enemy.definition.drops, enemy.rarity);
     for (const reward of rolledRewards) {
       for (let q = 0; q < reward.quantity; q++) {
         const angle =
@@ -1122,20 +1138,22 @@ export class EnemySystem {
     }
   }
 
-  /** Spawns an enemy of the given type at an explicit world position (useful for extensibility/testing). */
+  /** Spawns an enemy of the given type at an explicit world position with a random (or explicit) rarity. */
   public spawnEnemyAt(
     typeId: EnemyTypeId,
     worldX: number,
     worldY: number,
     homeTileX?: number,
     homeTileY?: number,
+    rarityOverride?: Rarity,
   ): Enemy | null {
     if (!ENEMY_DEFINITIONS[typeId]) {
       return null;
     }
     const tx = clamp(homeTileX ?? worldToTileX(worldX), 0, MAP_GRID_SIZE - 1);
     const ty = clamp(homeTileY ?? worldToTileY(worldY), 0, MAP_GRID_SIZE - 1);
-    const enemy = new Enemy(this.nextEnemyId++, typeId, worldX, worldY, tx, ty);
+    const rarity = rarityOverride ?? rollEnemySpawnRarity();
+    const enemy = new Enemy(this.nextEnemyId++, typeId, worldX, worldY, tx, ty, rarity);
     this.enemies.push(enemy);
     const tileIdx = enemy.homeTileIndex;
     if (this.tileEnemies[tileIdx] === null) {
@@ -1152,15 +1170,16 @@ export class EnemySystem {
         this.removeEnemyAt(i);
       }
     }
-    // Sync chain offset/size from head definitions onto live trailing segments
+    // Sync chain offset/size from head definitions (scaled by head rarity) onto live trailing segments
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy.isChainSegment && enemy.definition.segments) {
         const spec = enemy.definition.segments;
+        const sizeScale = getEnemyRaritySizeMultiplier(enemy.rarity);
         let curr = enemy.chainNext;
         while (curr) {
-          curr.chainOffset = spec.offset;
-          curr.radius = spec.size;
+          curr.chainOffset = spec.offset * sizeScale;
+          curr.radius = spec.size * sizeScale;
           curr = curr.chainNext;
         }
       }
@@ -1273,9 +1292,12 @@ export class EnemySystem {
       return;
     }
 
+    const rarity = rollEnemySpawnRarity();
+    const scaledRadius = def.radius * getEnemyRaritySizeMultiplier(rarity);
+
     const tileMinX = tx * MAP_TILE_SIZE - MAP_HALF_WORLD_SIZE;
     const tileMinY = ty * MAP_TILE_SIZE - MAP_HALF_WORLD_SIZE;
-    const margin = Math.min(def.radius, MAP_TILE_SIZE * 0.45);
+    const margin = Math.min(scaledRadius, MAP_TILE_SIZE * 0.45);
     const span = Math.max(0, MAP_TILE_SIZE - margin * 2);
 
     const candidateX = tileMinX + margin + Math.random() * span;
@@ -1283,15 +1305,16 @@ export class EnemySystem {
 
     let spawnX = candidateX;
     let spawnY = candidateY;
-    if (!isCircleOnNormalTile(spawnX, spawnY, def.radius)) {
+    if (!isCircleOnNormalTile(spawnX, spawnY, scaledRadius)) {
       spawnX = tileToWorldCenterX(tx);
       spawnY = tileToWorldCenterY(ty);
-      if (!isCircleOnNormalTile(spawnX, spawnY, def.radius)) {
+      if (!isCircleOnNormalTile(spawnX, spawnY, Math.min(scaledRadius, MAP_TILE_SIZE * 0.45))) {
         return;
       }
     }
 
-    const enemy = new Enemy(this.nextEnemyId++, typeId, spawnX, spawnY, tx, ty);
+    const enemy = new Enemy(this.nextEnemyId++, typeId, spawnX, spawnY, tx, ty, rarity);
+    resolveCircleMapCollision(enemy.position, enemy.radius);
     this.enemies.push(enemy);
     this.tileEnemies[ty * MAP_GRID_SIZE + tx] = enemy;
     this.spawnChainSegmentsForHead(enemy);
@@ -1326,11 +1349,14 @@ export class EnemySystem {
     head.chainId = head.id;
     let prev = head;
     const angle = head.getFacingAngle();
+    const sizeScale = getEnemyRaritySizeMultiplier(head.rarity);
+    const scaledOffset = spec.offset * sizeScale;
+    const scaledSize = spec.size * sizeScale;
 
     for (let i = 0; i < spec.count; i++) {
       const segTypeId = i === 0 ? firstSegTypeId : defaultSegTypeId;
-      const segX = prev.position.x - Math.cos(angle) * spec.offset;
-      const segY = prev.position.y - Math.sin(angle) * spec.offset;
+      const segX = prev.position.x - Math.cos(angle) * scaledOffset;
+      const segY = prev.position.y - Math.sin(angle) * scaledOffset;
       const seg = new Enemy(
         this.nextEnemyId++,
         segTypeId,
@@ -1338,11 +1364,12 @@ export class EnemySystem {
         segY,
         head.homeTileX,
         head.homeTileY,
+        head.rarity,
       );
       seg.chainId = head.id;
       seg.isChainSegment = true;
-      seg.chainOffset = spec.offset;
-      seg.radius = spec.size;
+      seg.chainOffset = scaledOffset;
+      seg.radius = scaledSize;
       seg.setFacingAngle(angle);
       seg.chainPrev = prev;
       prev.chainNext = seg;

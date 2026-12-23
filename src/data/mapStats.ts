@@ -5,12 +5,19 @@ import {
 } from './enemies';
 import { ENEMY_SPAWN_WEIGHTS } from './map';
 import { PETAL_DEFINITIONS, type PetalTypeId } from './petals';
-import { RARITY_PROGRESSION, type Rarity } from './rarities';
+import {
+  computeRarityPoolProbabilities,
+  DEFAULT_PETAL_RARITY,
+  getRarityRank,
+  RARITY_PROGRESSION,
+  type Rarity,
+} from './rarities';
 
 export interface EnemyDropChanceEntry {
   readonly petalId: PetalTypeId;
+  /** Minimum rarity this petal drops at (for mob tooltips). */
   readonly rarity: Rarity;
-  /** Probability [0..1] of obtaining at least one of this drop when killing this mob. */
+  /** Independent probability [0..1] of dropping this petal (at rarity >= minRarity) per kill. */
   readonly chance: number;
 }
 
@@ -26,7 +33,7 @@ export interface MapMobSpawnStat {
 export interface MapOverallDropStat {
   readonly petalId: PetalTypeId;
   readonly rarity: Rarity;
-  /** Combined map drop probability: sum over spawnable mobs of (mobSpawnChance * mobDropChance). */
+  /** Combined map drop probability across all spawnable mobs & random enemy rarities. */
   readonly overallChance: number;
 }
 
@@ -35,78 +42,22 @@ export interface MapSpawnAndDropStats {
   readonly drops: readonly MapOverallDropStat[];
 }
 
-function getRarityRank(rarity: Rarity): number {
-  const idx = RARITY_PROGRESSION.indexOf(rarity);
-  return idx === -1 ? -1 : idx;
-}
-
 /**
- * Computes exact per-kill drop probabilities for every (petalId, rarity) on an enemy.
- * Because each loot table rolls independently and selects 1 reward uniformly at random:
- *   P(drop item from table t) = table.chance * (matchingOptionsInTable / totalOptionsInTable)
- *   P(drop item on kill)      = 1 - product_t(1 - P(drop item from table t))
+ * Returns each independent petal drop entry configured on an enemy, sorted by chance descending.
  */
 export function computeEnemyDropChances(
   enemy: EnemyDefinition,
 ): EnemyDropChanceEntry[] {
-  const missProbByKey = new Map<
-    string,
-    { petalId: PetalTypeId; rarity: Rarity; missProb: number }
-  >();
-
-  for (const table of enemy.lootTables) {
-    if (table.chance <= 0 || table.rewards.length === 0) {
+  const results: EnemyDropChanceEntry[] = [];
+  for (const drop of enemy.drops) {
+    if (drop.chance <= 0 || !PETAL_DEFINITIONS[drop.petalId]) {
       continue;
     }
-
-    const totalOptions = table.rewards.length;
-    const matchCounts = new Map<
-      string,
-      { petalId: PetalTypeId; rarity: Rarity; count: number }
-    >();
-
-    for (const opt of table.rewards) {
-      if (opt.quantity <= 0 || !PETAL_DEFINITIONS[opt.petalId]) {
-        continue;
-      }
-      const key = `${opt.petalId}:${opt.rarity}`;
-      const existing = matchCounts.get(key);
-      if (existing) {
-        existing.count++;
-      } else {
-        matchCounts.set(key, {
-          petalId: opt.petalId,
-          rarity: opt.rarity,
-          count: 1,
-        });
-      }
-    }
-
-    for (const [key, entry] of matchCounts.entries()) {
-      const tableDropProb = Math.min(1, table.chance * (entry.count / totalOptions));
-      const acc = missProbByKey.get(key);
-      if (acc) {
-        acc.missProb *= 1 - tableDropProb;
-      } else {
-        missProbByKey.set(key, {
-          petalId: entry.petalId,
-          rarity: entry.rarity,
-          missProb: 1 - tableDropProb,
-        });
-      }
-    }
-  }
-
-  const results: EnemyDropChanceEntry[] = [];
-  for (const entry of missProbByKey.values()) {
-    const chance = Math.max(0, Math.min(1, 1 - entry.missProb));
-    if (chance > 0) {
-      results.push({
-        petalId: entry.petalId,
-        rarity: entry.rarity,
-        chance,
-      });
-    }
+    results.push({
+      petalId: drop.petalId,
+      rarity: drop.minRarity,
+      chance: Math.max(0, Math.min(1, drop.chance)),
+    });
   }
 
   results.sort((a, b) => {
@@ -126,8 +77,62 @@ export function computeEnemyDropChances(
 }
 
 /**
+ * Computes exact per-(petalId, rarity) drop probabilities for an enemy integrated over
+ * the random enemy spawn rarity distribution (including the 1.5^rank enemy rarity boost).
+ */
+export function computeEnemyMarginalRarityDrops(
+  enemy: EnemyDefinition,
+): { readonly petalId: PetalTypeId; readonly rarity: Rarity; readonly chance: number }[] {
+  const baseRarity = RARITY_PROGRESSION[0] ?? DEFAULT_PETAL_RARITY;
+  const enemyRarityPool = computeRarityPoolProbabilities(baseRarity);
+  const missProbByKey = new Map<
+    string,
+    { petalId: PetalTypeId; rarity: Rarity; missProb: number }
+  >();
+
+  for (const drop of enemy.drops) {
+    if (drop.chance <= 0 || !PETAL_DEFINITIONS[drop.petalId]) {
+      continue;
+    }
+    const probByRarity = new Map<Rarity, number>();
+    for (const enemyTier of enemyRarityPool) {
+      if (enemyTier.probability <= 0) continue;
+      const dropPool = computeRarityPoolProbabilities(drop.minRarity, enemyTier.rarity);
+      for (const dropTier of dropPool) {
+        if (dropTier.probability <= 0) continue;
+        const p = enemyTier.probability * drop.chance * dropTier.probability;
+        probByRarity.set(dropTier.rarity, (probByRarity.get(dropTier.rarity) ?? 0) + p);
+      }
+    }
+
+    for (const [rarity, p] of probByRarity.entries()) {
+      const key = `${drop.petalId}:${rarity}`;
+      const existing = missProbByKey.get(key);
+      if (existing) {
+        existing.missProb *= 1 - Math.min(1, p);
+      } else {
+        missProbByKey.set(key, {
+          petalId: drop.petalId,
+          rarity,
+          missProb: 1 - Math.min(1, p),
+        });
+      }
+    }
+  }
+
+  const out: { petalId: PetalTypeId; rarity: Rarity; chance: number }[] = [];
+  for (const entry of missProbByKey.values()) {
+    const chance = Math.max(0, Math.min(1, 1 - entry.missProb));
+    if (chance > 0) {
+      out.push({ petalId: entry.petalId, rarity: entry.rarity, chance });
+    }
+  }
+  return out;
+}
+
+/**
  * Dynamically calculates every spawnable mob's spawn chance and every map drop's
- * overall combined probability from the live spawn weights and enemy loot tables.
+ * overall combined probability across random enemy rarities.
  */
 export function computeMapSpawnAndDropStats(): MapSpawnAndDropStats {
   const spawnEntries: { enemyId: EnemyTypeId; enemy: EnemyDefinition; weight: number }[] = [];
@@ -168,7 +173,8 @@ export function computeMapSpawnAndDropStats(): MapSpawnAndDropStats {
       drops,
     });
 
-    for (const drop of drops) {
+    const marginalDrops = computeEnemyMarginalRarityDrops(entry.enemy);
+    for (const drop of marginalDrops) {
       const contribution = spawnChance * drop.chance;
       if (contribution <= 0) {
         continue;
@@ -196,7 +202,7 @@ export function computeMapSpawnAndDropStats(): MapSpawnAndDropStats {
 
   const drops: MapOverallDropStat[] = Array.from(overallDropsByKey.values()).sort(
     (a, b) => {
-      if (Math.abs(b.overallChance - a.overallChance) > 1e-9) {
+      if (Math.abs(b.overallChance - a.overallChance) > 1e-12) {
         return b.overallChance - a.overallChance;
       }
       const rarityDiff = getRarityRank(b.rarity) - getRarityRank(a.rarity);
@@ -212,11 +218,21 @@ export function computeMapSpawnAndDropStats(): MapSpawnAndDropStats {
   return { mobs, drops };
 }
 
-/** Formats a probability in [0, 1] as a clean percentage string (e.g. "20%", "4.73%", "0.07%"). */
+/** Formats a probability in [0, 1] as a clean percentage or "1 in N" odds for ultra-rare tiers. */
 export function formatChancePercent(chance: number): string {
   const pct = Math.max(0, chance * 100);
   if (pct === 0) {
     return '0%';
+  }
+  if (pct < 0.0001) {
+    const oneIn = Math.round(1 / chance);
+    if (oneIn >= 1_000_000) {
+      return `1/${Number((oneIn / 1_000_000).toFixed(1))}M`;
+    }
+    if (oneIn >= 1_000) {
+      return `1/${Number((oneIn / 1_000).toFixed(1))}k`;
+    }
+    return `1/${oneIn}`;
   }
   if (pct < 0.01) {
     return `${Number(pct.toFixed(4))}%`;

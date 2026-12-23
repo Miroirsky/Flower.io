@@ -20,8 +20,7 @@ import {
 import {
   applyEnemiesConfig,
   type EditableEnemyConfig,
-  type EditableLootRewardOption,
-  type EditableLootRewardTable,
+  type EditableEnemyDropEntry,
 } from './enemies';
 import {
   applyMapTilesConfig,
@@ -95,6 +94,7 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
   for (const [id, raw] of Object.entries(RARITIES)) {
     raritiesItems[id] = {
       label: raw.label,
+      weight: raw.weight,
       damageMultiplier: raw.damageMultiplier,
       craftSuccessChance: raw.craftSuccessChance,
       cardFill: raw.cardFill,
@@ -165,7 +165,6 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
     };
     enemies[id] = {
       name: raw.name,
-      rarity: raw.rarity,
       maxHp: raw.maxHp,
       radius: raw.radius,
       bodyColor: raw.bodyColor,
@@ -203,13 +202,10 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
       wanderDurationMax: raw.wanderDurationMax,
       idleDurationMin: raw.idleDurationMin,
       idleDurationMax: raw.idleDurationMax,
-      lootTables: raw.lootTables.map((table) => ({
-        chance: table.chance,
-        rewards: table.rewards.map((opt) => ({
-          petalId: opt.petalId,
-          rarity: opt.rarity,
-          quantity: Math.max(1, Math.floor(opt.quantity ?? 1)),
-        })),
+      drops: raw.drops.map((d) => ({
+        petalId: d.petalId,
+        chance: d.chance,
+        minRarity: d.minRarity,
       })),
     };
   }
@@ -271,6 +267,7 @@ export function sanitizeConfigSnapshot(
       if (!safeId) continue;
       const def = base.rarities.items[safeId] ?? {
         label: safeId,
+        weight: 1,
         damageMultiplier: 1,
         craftSuccessChance: 0.5,
         cardFill: '#cccccc',
@@ -279,6 +276,7 @@ export function sanitizeConfigSnapshot(
       };
       items[safeId] = {
         label: toNonEmptyString(entry.label, def.label),
+        weight: toFiniteNumber(entry.weight, def.weight, 1, 1_000_000_000_000),
         damageMultiplier: toFiniteNumber(entry.damageMultiplier, def.damageMultiplier, 0.01, 10000),
         craftSuccessChance: toFiniteNumber(entry.craftSuccessChance, def.craftSuccessChance, 0, 1),
         cardFill: toColorHex(entry.cardFill, def.cardFill),
@@ -469,7 +467,6 @@ export function sanitizeConfigSnapshot(
       if (!safeId) continue;
       const def = base.enemies[safeId] ?? {
         name: safeId,
-        rarity: defaultRarity,
         maxHp: 10,
         radius: 0.45,
         bodyColor: '#575757',
@@ -482,15 +479,8 @@ export function sanitizeConfigSnapshot(
         wanderDurationMax: 3.0,
         idleDurationMin: 1.0,
         idleDurationMax: 2.6,
-        lootTables: [],
+        drops: [],
       };
-      const rawRarity =
-        typeof entry.rarity === 'string' &&
-        Object.prototype.hasOwnProperty.call(finalRarityItems, entry.rarity)
-          ? entry.rarity
-          : Object.prototype.hasOwnProperty.call(finalRarityItems, def.rarity)
-            ? def.rarity
-            : defaultRarity;
 
       const rawAbdomen = isPlainObject(entry.abdomen) ? entry.abdomen : null;
       const abdomen = rawAbdomen
@@ -517,64 +507,101 @@ export function sanitizeConfigSnapshot(
           }
         : undefined;
 
-      const lootTables: EditableLootRewardTable[] = [];
-      if (Array.isArray(entry.lootTables)) {
-        for (const rawTable of entry.lootTables) {
-          if (!isPlainObject(rawTable)) continue;
-          const rewards: EditableLootRewardOption[] = [];
-          if (Array.isArray(rawTable.rewards)) {
+      const drops: EditableEnemyDropEntry[] = [];
+      if (Array.isArray(entry.drops)) {
+        for (const rawDrop of entry.drops) {
+          if (!isPlainObject(rawDrop)) continue;
+          const rawPetalId =
+            migratedCustomPetalToDaisy && rawDrop.petalId === 'custom_petal'
+              ? 'daisy'
+              : rawDrop.petalId;
+          const petalId =
+            typeof rawPetalId === 'string' &&
+            Object.prototype.hasOwnProperty.call(finalPetals, rawPetalId)
+              ? rawPetalId
+              : firstPetalId;
+          const minRarity =
+            typeof rawDrop.minRarity === 'string' &&
+            Object.prototype.hasOwnProperty.call(finalRarityItems, rawDrop.minRarity)
+              ? rawDrop.minRarity
+              : defaultRarity;
+          drops.push({
+            petalId,
+            chance: toFiniteNumber(rawDrop.chance, 0.25, 0, 1),
+            minRarity,
+          });
+        }
+      } else if (Array.isArray(entry.lootTables) || Array.isArray(entry.lootTable)) {
+        // Backwards-compatible migration from legacy lootTables / lootTable drafts
+        const byPetal = new Map<string, { missProb: number; minRank: number; minRarity: string }>();
+        const addLegacyOption = (petalId: string, rarity: string, prob: number): void => {
+          const rank = Math.max(0, progression.indexOf(rarity));
+          const prev = byPetal.get(petalId);
+          if (prev) {
+            prev.missProb *= 1 - Math.max(0, Math.min(1, prob));
+            if (rank < prev.minRank) {
+              prev.minRank = rank;
+              prev.minRarity = rarity;
+            }
+          } else {
+            byPetal.set(petalId, {
+              missProb: 1 - Math.max(0, Math.min(1, prob)),
+              minRank: rank,
+              minRarity: rarity,
+            });
+          }
+        };
+
+        if (Array.isArray(entry.lootTables)) {
+          for (const rawTable of entry.lootTables) {
+            if (!isPlainObject(rawTable) || !Array.isArray(rawTable.rewards)) continue;
+            const tableChance = toFiniteNumber(rawTable.chance, 0.25, 0, 1);
+            const totalOpts = Math.max(1, rawTable.rewards.length);
             for (const rawOpt of rawTable.rewards) {
               if (!isPlainObject(rawOpt)) continue;
-              const rawPetalId =
+              const rawPid =
                 migratedCustomPetalToDaisy && rawOpt.petalId === 'custom_petal'
                   ? 'daisy'
                   : rawOpt.petalId;
               const petalId =
-                typeof rawPetalId === 'string' &&
-                Object.prototype.hasOwnProperty.call(finalPetals, rawPetalId)
-                  ? rawPetalId
+                typeof rawPid === 'string' &&
+                Object.prototype.hasOwnProperty.call(finalPetals, rawPid)
+                  ? rawPid
                   : firstPetalId;
               const rarity =
                 typeof rawOpt.rarity === 'string' &&
                 Object.prototype.hasOwnProperty.call(finalRarityItems, rawOpt.rarity)
                   ? rawOpt.rarity
                   : defaultRarity;
-              rewards.push({
-                petalId,
-                rarity,
-                quantity: Math.round(toFiniteNumber(rawOpt.quantity, 1, 1, 999)),
-              });
+              addLegacyOption(petalId, rarity, tableChance / totalOpts);
             }
           }
-          lootTables.push({
-            chance: toFiniteNumber(rawTable.chance, 0.25, 0, 1),
-            rewards,
-          });
+        } else if (Array.isArray(entry.lootTable)) {
+          for (const rawRule of entry.lootTable) {
+            if (!isPlainObject(rawRule)) continue;
+            const petalId =
+              typeof rawRule.petalId === 'string' &&
+              Object.prototype.hasOwnProperty.call(finalPetals, rawRule.petalId)
+                ? rawRule.petalId
+                : firstPetalId;
+            const rarity =
+              typeof rawRule.rarity === 'string' &&
+              Object.prototype.hasOwnProperty.call(finalRarityItems, rawRule.rarity)
+                ? rawRule.rarity
+                : defaultRarity;
+            addLegacyOption(petalId, rarity, toFiniteNumber(rawRule.chance, 0.25, 0, 1));
+          }
         }
-      } else if (Array.isArray(entry.lootTable)) {
-        // Backwards-compatible migration from legacy flat lootTable entries
-        for (const rawRule of entry.lootTable) {
-          if (!isPlainObject(rawRule)) continue;
-          const petalId =
-            typeof rawRule.petalId === 'string' &&
-            Object.prototype.hasOwnProperty.call(finalPetals, rawRule.petalId)
-              ? rawRule.petalId
-              : firstPetalId;
-          const rarity =
-            typeof rawRule.rarity === 'string' &&
-            Object.prototype.hasOwnProperty.call(finalRarityItems, rawRule.rarity)
-              ? rawRule.rarity
-              : defaultRarity;
-          lootTables.push({
-            chance: toFiniteNumber(rawRule.chance, 0.25, 0, 1),
-            rewards: [
-              {
-                petalId,
-                rarity,
-                quantity: Math.round(toFiniteNumber(rawRule.quantity, 1, 1, 999)),
-              },
-            ],
-          });
+
+        for (const [petalId, info] of byPetal.entries()) {
+          const chance = Math.max(0, Math.min(1, 1 - info.missProb));
+          if (chance > 0) {
+            drops.push({
+              petalId,
+              chance: Math.round(chance * 10000) / 10000,
+              minRarity: info.minRarity,
+            });
+          }
         }
       }
 
@@ -606,7 +633,6 @@ export function sanitizeConfigSnapshot(
 
       enemies[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
-        rarity: rawRarity,
         maxHp: toFiniteNumber(entry.maxHp, def.maxHp, 0.5, 1000000),
         radius: toFiniteNumber(entry.radius, def.radius, 0.12, 4),
         bodyColor: toColorHex(entry.bodyColor, def.bodyColor),
@@ -622,7 +648,7 @@ export function sanitizeConfigSnapshot(
         wanderDurationMax,
         idleDurationMin,
         idleDurationMax,
-        lootTables,
+        drops,
       };
     }
   }

@@ -15,6 +15,11 @@ import {
   STARTING_EQUIPPED_PETALS,
   STARTING_INVENTORY_PETALS,
 } from '../../values/petals';
+import {
+  ENEMY_RARITY_DROP_WEIGHT_DIVISOR,
+  ENEMY_RARITY_HP_MULTIPLIER,
+  ENEMY_RARITY_SIZE_MULTIPLIER,
+} from '../../values/rarities';
 import { MAP_GRID_SIZE, MAP_TILE_SIZE } from '../../values/map';
 import type { GameConfigSnapshot } from '../data/configStore';
 
@@ -50,9 +55,13 @@ export function generateRaritiesTs(snapshot: GameConfigSnapshot): string {
   const displayOrder = [...progression].reverse();
 
   const lines: string[] = [
-    '// Rarity system: order, damage multipliers, crafting progression/chances, and colors shared across the entire game.',
+    '// Rarity system: order, spawn/drop odds weights (1 in W), damage multipliers, crafting progression/chances, and colors shared across the entire game.',
     '',
     `export const DEFAULT_PETAL_RARITY = '${escapeSingleQuotes(snapshot.rarities.defaultRarity)}' as const;`,
+    '',
+    `export const ENEMY_RARITY_DROP_WEIGHT_DIVISOR = ${formatNum(ENEMY_RARITY_DROP_WEIGHT_DIVISOR)};`,
+    `export const ENEMY_RARITY_SIZE_MULTIPLIER = ${formatNum(ENEMY_RARITY_SIZE_MULTIPLIER)};`,
+    `export const ENEMY_RARITY_HP_MULTIPLIER = ${formatNum(ENEMY_RARITY_HP_MULTIPLIER)};`,
     '',
     '/** Ascending rarity progression used when crafting petals into the next tier. */',
     'export const RARITY_PROGRESSION = [',
@@ -71,6 +80,7 @@ export function generateRaritiesTs(snapshot: GameConfigSnapshot): string {
     if (!r) continue;
     lines.push(`  ${formatKey(id)}: {`);
     lines.push(`    label: '${escapeSingleQuotes(r.label)}',`);
+    lines.push(`    weight: ${formatNum(r.weight)},`);
     lines.push(`    damageMultiplier: ${formatNum(r.damageMultiplier)},`);
     lines.push(`    craftSuccessChance: ${formatNum(r.craftSuccessChance)},`);
     lines.push(`    cardFill: '${escapeSingleQuotes(r.cardFill)}',`);
@@ -212,14 +222,13 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     `export const ENEMY_HP_BAR_FILL_COLOR = '${ENEMY_HP_BAR_FILL_COLOR}';`,
     `export const ENEMY_HP_BAR_BG_COLOR = '${ENEMY_HP_BAR_BG_COLOR}';`,
     '',
-    '/** All enemy definitions and independent reward tables (each table rolls independently and picks 1 reward). */',
+    '/** All enemy definitions (base stats at Basic rarity; actual rarity is rolled randomly on spawn). */',
     'export const ENEMIES = {',
   ];
 
   for (const [id, e] of Object.entries(snapshot.enemies)) {
     lines.push(`  ${formatKey(id)}: {`);
     lines.push(`    name: '${escapeSingleQuotes(e.name)}',`);
-    lines.push(`    rarity: '${escapeSingleQuotes(e.rarity)}',`);
     lines.push(`    maxHp: ${formatNum(e.maxHp)},`);
     lines.push(`    radius: ${formatNum(e.radius)},`);
     lines.push(`    bodyColor: '${escapeSingleQuotes(e.bodyColor)}',`);
@@ -257,19 +266,11 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     lines.push(`    wanderDurationMax: ${formatNum(e.wanderDurationMax)},`);
     lines.push(`    idleDurationMin: ${formatNum(e.idleDurationMin)},`);
     lines.push(`    idleDurationMax: ${formatNum(e.idleDurationMax)},`);
-    lines.push('    lootTables: [');
-    for (const table of e.lootTables) {
-      lines.push('      {');
-      lines.push(`        chance: ${formatNum(table.chance)},`);
-      lines.push('        rewards: [');
-      for (const opt of table.rewards) {
-        const qty = Math.max(1, Math.floor(opt.quantity ?? 1));
-        lines.push(
-          `          { petalId: '${escapeSingleQuotes(opt.petalId)}', rarity: '${escapeSingleQuotes(opt.rarity)}', quantity: ${qty} },`,
-        );
-      }
-      lines.push('        ],');
-      lines.push('      },');
+    lines.push('    drops: [');
+    for (const drop of e.drops) {
+      lines.push(
+        `      { petalId: '${escapeSingleQuotes(drop.petalId)}', chance: ${formatNum(drop.chance)}, minRarity: '${escapeSingleQuotes(drop.minRarity)}' },`,
+      );
     }
     lines.push('    ],');
     lines.push('  },');

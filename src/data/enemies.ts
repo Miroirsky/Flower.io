@@ -1,35 +1,34 @@
 import { ENEMIES } from '../../values/enemies';
 import { hexToNumber } from '../utils/color';
 import type { PetalTypeId } from './petals';
-import type { Rarity } from './rarities';
+import {
+  DEFAULT_PETAL_RARITY,
+  rollRarityFromPool,
+  type Rarity,
+} from './rarities';
 
 export type EnemyTypeId = string;
 
-export interface EditableLootRewardOption {
+export interface EditableEnemyDropEntry {
   petalId: PetalTypeId;
-  rarity: Rarity;
-  /** Exact number of petals dropped when this reward option is selected. */
-  quantity: number;
-}
-
-export interface EditableLootRewardTable {
-  /** Independent roll probability in [0, 1]. */
+  /** Independent drop probability in [0, 1]. */
   chance: number;
-  /** Possible rewards; when this table succeeds, exactly one option is chosen at random. */
-  rewards: EditableLootRewardOption[];
+  /** Minimum rarity this petal can drop at (rarities below this are excluded). */
+  minRarity: Rarity;
 }
 
-export interface LootRewardOption {
+export interface EnemyDropEntry {
+  readonly petalId: PetalTypeId;
+  /** Independent drop probability in [0, 1]. */
+  readonly chance: number;
+  /** Minimum rarity this petal can drop at (rarities below this are excluded). */
+  readonly minRarity: Rarity;
+}
+
+export interface RolledLootDrop {
   readonly petalId: PetalTypeId;
   readonly rarity: Rarity;
   readonly quantity: number;
-}
-
-export interface LootRewardTable {
-  /** Independent roll probability in [0, 1]. */
-  readonly chance: number;
-  /** Possible rewards; if this table succeeds, exactly one is selected uniformly at random. */
-  readonly rewards: readonly LootRewardOption[];
 }
 
 export interface EnemyAbdomenSpec {
@@ -56,8 +55,9 @@ export interface EnemySegmentsSpec {
 
 export interface EditableEnemyConfig {
   name: string;
-  rarity: Rarity;
+  /** Base max HP at Basic rarity (scaled by 2^rarityRank on spawn). */
   maxHp: number;
+  /** Base radius at Basic rarity (scaled by 1.15^rarityRank on spawn). */
   radius: number;
   bodyColor: string;
   outlineColor: string;
@@ -83,15 +83,16 @@ export interface EditableEnemyConfig {
   wanderDurationMax: number;
   idleDurationMin: number;
   idleDurationMax: number;
-  lootTables: EditableLootRewardTable[];
+  /** Independent per-petal drops rolled on death. */
+  drops: EditableEnemyDropEntry[];
 }
 
 export interface EnemyDefinition {
   readonly id: EnemyTypeId;
   readonly name: string;
-  readonly rarity: Rarity;
+  /** Base max HP at Basic rarity (multiplied by 2^rarityRank per spawned instance). */
   readonly maxHp: number;
-  /** Body collision & visual radius in world units. */
+  /** Base body collision & visual radius in world units (multiplied by 1.15^rarityRank per spawned instance). */
   readonly radius: number;
   readonly bodyColor: number;
   readonly outlineColor: number;
@@ -99,7 +100,7 @@ export interface EnemyDefinition {
   readonly mandibleColor: number;
   /** Optional rear abdomen segment (e.g. Worker Ant two-segment silhouette). */
   readonly abdomen?: EnemyAbdomenSpec;
-  /** Optional multi-ball following chain body (e.g. Caterpillar). */
+  /** Optional multi-ball following chain body (e.g. Caterpillar, Worm). */
   readonly segments?: EnemySegmentsSpec;
   /** When true, renders as a plain round segment ball without mandibles or eyes. */
   readonly isSegmentBody?: boolean;
@@ -112,8 +113,8 @@ export interface EnemyDefinition {
   /** Duration range (seconds) for an idle pause phase. */
   readonly idleDurationMin: number;
   readonly idleDurationMax: number;
-  /** Independent reward tables rolled on death (multiple tables can succeed simultaneously). */
-  readonly lootTables: readonly LootRewardTable[];
+  /** Independent per-petal drops rolled on death. */
+  readonly drops: readonly EnemyDropEntry[];
 }
 
 export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = {};
@@ -147,7 +148,6 @@ function buildEnemyDefinition(
   return {
     id,
     name: raw.name,
-    rarity: raw.rarity,
     maxHp: raw.maxHp,
     radius: raw.radius,
     bodyColor: hexToNumber(raw.bodyColor),
@@ -163,13 +163,10 @@ function buildEnemyDefinition(
     wanderDurationMax: raw.wanderDurationMax,
     idleDurationMin: raw.idleDurationMin,
     idleDurationMax: raw.idleDurationMax,
-    lootTables: (raw.lootTables ?? []).map((table) => ({
-      chance: Math.max(0, Math.min(1, table.chance)),
-      rewards: (table.rewards ?? []).map((opt) => ({
-        petalId: opt.petalId,
-        rarity: opt.rarity,
-        quantity: Math.max(1, Math.floor(opt.quantity ?? 1)),
-      })),
+    drops: (raw.drops ?? []).map((entry) => ({
+      petalId: entry.petalId,
+      chance: Math.max(0, Math.min(1, entry.chance)),
+      minRarity: entry.minRarity || DEFAULT_PETAL_RARITY,
     })),
   };
 }
@@ -187,34 +184,30 @@ export function applyEnemiesConfig(
 }
 
 /**
- * Rolls every reward table independently.
- * - Multiple tables may succeed on the same kill.
- * - Each succeeding table selects exactly ONE reward option uniformly at random.
- * - Failed tables drop nothing.
+ * Rolls every drop entry independently.
+ * - Each petal rolls against its own `chance`.
+ * - When it drops, its rarity is rolled from `minRarity` upward using the configurable
+ *   rarity weights divided by `weight(minRarity) * (1.5 ^ enemyRarityRank)`.
  */
-export function rollEnemyLootTables(
-  lootTables: readonly LootRewardTable[],
+export function rollEnemyDrops(
+  drops: readonly EnemyDropEntry[],
+  enemyRarity: Rarity = DEFAULT_PETAL_RARITY,
   rng: () => number = Math.random,
-): LootRewardOption[] {
-  const rolled: LootRewardOption[] = [];
+): RolledLootDrop[] {
+  const rolled: RolledLootDrop[] = [];
 
-  for (const table of lootTables) {
-    if (table.chance <= 0 || table.rewards.length === 0) {
+  for (let i = 0; i < drops.length; i++) {
+    const entry = drops[i];
+    if (entry.chance <= 0) {
       continue;
     }
-    if (rng() < table.chance) {
-      const index = Math.min(
-        table.rewards.length - 1,
-        Math.max(0, Math.floor(rng() * table.rewards.length)),
-      );
-      const selected = table.rewards[index];
-      if (selected && selected.quantity > 0) {
-        rolled.push({
-          petalId: selected.petalId,
-          rarity: selected.rarity,
-          quantity: Math.max(1, Math.floor(selected.quantity)),
-        });
-      }
+    if (rng() < entry.chance) {
+      const rarity = rollRarityFromPool(entry.minRarity, enemyRarity, rng);
+      rolled.push({
+        petalId: entry.petalId,
+        rarity,
+        quantity: 1,
+      });
     }
   }
 

@@ -7,7 +7,13 @@ import {
   worldToTileX,
   worldToTileY,
 } from '../data/map';
-import { RARITY_META } from '../data/rarities';
+import {
+  DEFAULT_PETAL_RARITY,
+  getEnemyRarityHpMultiplier,
+  getEnemyRaritySizeMultiplier,
+  RARITY_META,
+  type Rarity,
+} from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import { TimedEntityInterpolator } from '../net/InterpolationBuffer';
 import { lerpColorNumber } from '../utils/color';
@@ -38,6 +44,11 @@ export class Enemy {
   public readonly homeTileIndex: number;
   public readonly homeWorldX: number;
   public readonly homeWorldY: number;
+  /** Randomly rolled rarity of this enemy instance (scales size by 1.15^rank & maxHp by 2^rank). */
+  public rarity: Rarity;
+  /** Effective max HP of this instance (definition.maxHp * 2^rarityRank). */
+  public maxHp: number;
+  /** Effective collision & visual radius of this instance (definition.radius * 1.15^rarityRank). */
   public radius: number;
 
   /** Shared chain ID for multi-segment enemies (e.g. Caterpillar head + segments). */
@@ -83,10 +94,12 @@ export class Enemy {
     startY: number,
     homeTileX?: number,
     homeTileY?: number,
+    rarity: Rarity = DEFAULT_PETAL_RARITY,
   ) {
     this.id = id;
     this.typeId = typeId;
     this.definition = ENEMY_DEFINITIONS[typeId];
+    this.rarity = rarity;
     this.position = { x: startX, y: startY };
     this.homeTileX = clamp(
       homeTileX ?? worldToTileX(startX),
@@ -101,8 +114,9 @@ export class Enemy {
     this.homeTileIndex = this.homeTileY * MAP_GRID_SIZE + this.homeTileX;
     this.homeWorldX = tileToWorldCenterX(this.homeTileX);
     this.homeWorldY = tileToWorldCenterY(this.homeTileY);
-    this.radius = this.definition.radius;
-    this.hp = this.definition.maxHp;
+    this.radius = this.definition.radius * getEnemyRaritySizeMultiplier(this.rarity);
+    this.maxHp = this.definition.maxHp * getEnemyRarityHpMultiplier(this.rarity);
+    this.hp = this.maxHp;
 
     this.facingAngle = Math.random() * Math.PI * 2;
     this.targetAngle = this.facingAngle;
@@ -207,12 +221,12 @@ export class Enemy {
     this.lastNetSampleTime = serverTimeMs;
     this.radius = radius;
 
-    const clampedHp = Math.max(0, Math.min(this.definition.maxHp, hp));
+    const clampedHp = Math.max(0, Math.min(this.maxHp, hp));
     const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
     this.hp = clampedHp;
     this.alive = clampedHp > 0;
     if (hpChanged) {
-      if (this.isChainSegment && this.hudContainer && this.hp < this.definition.maxHp) {
+      if (this.isChainSegment && this.hudContainer && this.hp < this.maxHp) {
         this.hudContainer.visible = true;
       }
       this.redrawHealthFill();
@@ -286,12 +300,12 @@ export class Enemy {
     this.facingAngle += angleDiff * smooth;
     this.radius = radius;
 
-    const clampedHp = Math.max(0, Math.min(this.definition.maxHp, hp));
+    const clampedHp = Math.max(0, Math.min(this.maxHp, hp));
     const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
     this.hp = clampedHp;
     this.alive = clampedHp > 0;
     if (hpChanged) {
-      if (this.isChainSegment && this.hudContainer && this.hp < this.definition.maxHp) {
+      if (this.isChainSegment && this.hudContainer && this.hp < this.maxHp) {
         this.hudContainer.visible = true;
       }
       this.redrawHealthFill();
@@ -511,10 +525,11 @@ export class Enemy {
       return false;
     }
 
-    const hpRatio = this.definition.maxHp > 0 ? this.hp / this.definition.maxHp : 1;
+    const hpRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
     this.definition = nextDef;
-    this.radius = nextDef.radius;
-    this.hp = Math.max(0.01, Math.min(nextDef.maxHp, hpRatio * nextDef.maxHp));
+    this.radius = nextDef.radius * getEnemyRaritySizeMultiplier(this.rarity);
+    this.maxHp = nextDef.maxHp * getEnemyRarityHpMultiplier(this.rarity);
+    this.hp = Math.max(0.01, Math.min(this.maxHp, hpRatio * this.maxHp));
 
     if (
       this.bodyGraphics &&
@@ -560,7 +575,8 @@ export class Enemy {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
     const r = this.radius * s;
-    const outlinePx = def.outlineWidth * s;
+    const sizeScale = def.radius > 1e-4 ? this.radius / def.radius : 1;
+    const outlinePx = def.outlineWidth * sizeScale * s;
     const innerR = Math.max(r - outlinePx, 1);
 
     if (def.isSegmentBody || this.isChainSegment) {
@@ -580,14 +596,14 @@ export class Enemy {
     }
 
     if (def.segments) {
-      // Caterpillar head: round body with darker outline and two black round eyes facing +X
+      // Caterpillar / Worm head: round body with darker outline and two black round eyes facing +X
       this.bodyGraphics
         .circle(0, 0, r)
         .fill({ color: def.outlineColor })
         .circle(0, 0, innerR)
         .fill({ color: def.bodyColor });
 
-      const eyeR = Math.max(1.5, def.segments.eyeSize * s);
+      const eyeR = Math.max(1.5, def.segments.eyeSize * sizeScale * s);
       const eyeX = r * 0.34;
       const eyeY = r * 0.34;
       this.bodyGraphics
@@ -608,7 +624,7 @@ export class Enemy {
     const frontX = def.abdomen ? r * 0.14 : 0;
 
     // Two darker rounded mandible strokes protruding forward (+X in local space)
-    const mandibleWidth = def.radius * 0.32 * s;
+    const mandibleWidth = this.radius * 0.32 * s;
     const mandibleStart = frontX + r * 0.45;
     const mandibleEnd = frontX + r * 1.24;
     const spreadStart = r * 0.34;
@@ -666,15 +682,15 @@ export class Enemy {
     }
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
-    const rarityMeta = RARITY_META[def.rarity] ?? {
-      label: def.rarity,
+    const rarityMeta = RARITY_META[this.rarity] ?? {
+      label: this.rarity,
       textColor: '#ffffff',
     };
 
     const barWidth = GAME_CONFIG.enemies.hpBarWidth * s;
     const barHeight = GAME_CONFIG.enemies.hpBarHeight * s;
     const barRadius = barHeight * 0.5;
-    const barTopY = (def.radius + (def.abdomen ? 0.6 : 0.5)) * s;
+    const barTopY = (this.radius + (def.abdomen ? 0.6 : 0.5)) * s;
     const barLeftX = -barWidth * 0.5;
 
     // Name label above health bar (left-aligned to bar, matching reference)
@@ -721,7 +737,7 @@ export class Enemy {
     if (this.isChainSegment) {
       nameText.visible = false;
       rarityText.visible = false;
-      this.hudContainer.visible = this.hp < this.definition.maxHp;
+      this.hudContainer.visible = this.hp < this.maxHp;
     }
   }
 
@@ -734,7 +750,7 @@ export class Enemy {
     const border = cfg.hpBarBorder * s;
     const maxFillWidth = cfg.hpBarWidth * s - border * 2;
     const fillHeight = cfg.hpBarHeight * s - border * 2;
-    const ratio = clamp(this.hp / this.definition.maxHp, 0, 1);
+    const ratio = this.maxHp > 0 ? clamp(this.hp / this.maxHp, 0, 1) : 0;
 
     this.hpBarFill.clear();
     if (ratio <= 0) {

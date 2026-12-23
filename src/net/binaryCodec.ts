@@ -1,6 +1,10 @@
 import { ENEMY_DEFINITIONS, type EnemyTypeId } from '../data/enemies';
 import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
-import type { Rarity } from '../data/rarities';
+import {
+  DEFAULT_PETAL_RARITY,
+  getEnemyRarityHpMultiplier,
+  type Rarity,
+} from '../data/rarities';
 import type {
   ClientInputState,
   NetEnemyState,
@@ -408,6 +412,7 @@ export function decodeBinaryRelayForward(buf: Uint8Array): BinaryRelayForward {
 export interface QuantizedEnemyBaseline {
   readonly id: number;
   readonly typeId: EnemyTypeId;
+  readonly rarity: Rarity;
   readonly x100: number;
   readonly y100: number;
   readonly vx100: number;
@@ -534,6 +539,7 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
     const q: QuantizedEnemyBaseline = {
       id: e.id,
       typeId: e.typeId,
+      rarity: e.rarity ?? DEFAULT_PETAL_RARITY,
       x100: q100(e.x),
       y100: q100(e.y),
       vx100: q100(e.vx ?? 0),
@@ -550,6 +556,7 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
     const base = baseline?.enemies.get(e.id);
     if (!base) {
       getEt(q.typeId);
+      getRt(q.rarity);
       let mask = 1 | 2 | 4 | 8; // isNew + pos + angle + hp
       if (q.hitFlash100 > 0) mask |= 16;
       if (q.vx100 !== 0 || q.vy100 !== 0) mask |= 32;
@@ -563,9 +570,10 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
       if (q.hp10 !== base.hp10) mask |= 8;
       if (q.hitFlash100 !== base.hitFlash100) mask |= 16;
       if (q.vx100 !== base.vx100 || q.vy100 !== base.vy100) mask |= 32;
-      if (q.rad100 !== base.rad100) {
+      if (q.rad100 !== base.rad100 || q.rarity !== base.rarity) {
         // Rare live-editor resize: resend as full
         getEt(q.typeId);
+        getRt(q.rarity);
         mask |= 1 | 2 | 4 | 8;
         if (q.isChainSegment) mask |= 64;
         if (q.chainId !== null && q.chainId !== 0) mask |= 128;
@@ -755,6 +763,7 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
     const isNew = (mask & 1) !== 0;
     if (isNew) {
       w.writeU8(etMap.get(cur.typeId)!);
+      w.writeU8(rtMap.get(cur.rarity)!);
       w.writeVarUint(cur.rad100);
       if ((mask & 128) !== 0) {
         w.writeVarUint(cur.chainId ?? 0);
@@ -1019,6 +1028,7 @@ export class ClientBinarySnapshotDecoder {
       const prev = enemiesById.get(id);
 
       let typeId: EnemyTypeId;
+      let rarity: Rarity;
       let radius: number;
       let isChainSegment: boolean;
       let chainId: number | null;
@@ -1032,6 +1042,7 @@ export class ClientBinarySnapshotDecoder {
 
       if (isNew) {
         typeId = et[r.readU8()];
+        rarity = rt[r.readU8()] ?? DEFAULT_PETAL_RARITY;
         radius = r.readVarUint() / 100;
         isChainSegment = (mask & 64) !== 0;
         chainId = (mask & 128) !== 0 ? r.readVarUint() : null;
@@ -1047,6 +1058,7 @@ export class ClientBinarySnapshotDecoder {
           return null;
         }
         typeId = prev.typeId;
+        rarity = prev.rarity ?? DEFAULT_PETAL_RARITY;
         radius = prev.radius;
         isChainSegment = prev.isChainSegment;
         chainId = prev.chainId;
@@ -1060,10 +1072,13 @@ export class ClientBinarySnapshotDecoder {
         vy = (mask & 32) !== 0 ? r.readVarInt() / 100 : (prev.vy ?? 0);
       }
 
-      const maxHp = ENEMY_DEFINITIONS[typeId]?.maxHp ?? 100;
+      const maxHp =
+        (ENEMY_DEFINITIONS[typeId]?.maxHp ?? 100) *
+        getEnemyRarityHpMultiplier(rarity);
       enemiesById.set(id, {
         id,
         typeId,
+        rarity,
         x,
         y,
         vx,

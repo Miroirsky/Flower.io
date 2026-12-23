@@ -1,8 +1,21 @@
-// Rarity system: order, damage multipliers, crafting progression/chances, and colors shared across the entire game.
+// Rarity system: order, spawn/drop odds weights (1 in W), damage multipliers,
+// crafting progression/chances, enemy rarity scaling, and colors shared across the entire game.
 
 export const DEFAULT_PETAL_RARITY = 'basic' as const;
 
-/** Ascending rarity progression used when crafting petals into the next tier. */
+/**
+ * Per-rank divisor applied to drop rarity weights when killed enemy has rarity rank > 0.
+ * Effective divisor = ENEMY_RARITY_DROP_WEIGHT_DIVISOR ^ enemyRarityRank (e.g. Common = 1.5, Uncommon = 1.5^2).
+ */
+export const ENEMY_RARITY_DROP_WEIGHT_DIVISOR = 1.5;
+
+/** Cumulative enemy size (radius) multiplier per rarity rank above Basic (1.15^rank). */
+export const ENEMY_RARITY_SIZE_MULTIPLIER = 1.15;
+
+/** Cumulative enemy max HP multiplier per rarity rank above Basic (2^rank). */
+export const ENEMY_RARITY_HP_MULTIPLIER = 2;
+
+/** Ascending rarity progression used for crafting upgrades, enemy spawns, and drop pools. */
 export const RARITY_PROGRESSION = [
   'basic',
   'common',
@@ -30,6 +43,7 @@ export const RARITY_DISPLAY_ORDER = [
 export const RARITIES = {
   basic: {
     label: 'Basic',
+    weight: 1,
     damageMultiplier: 1,
     craftSuccessChance: 0.85,
     cardFill: '#f5f5f5',
@@ -38,6 +52,7 @@ export const RARITIES = {
   },
   common: {
     label: 'Common',
+    weight: 4,
     damageMultiplier: 2,
     craftSuccessChance: 0.65,
     cardFill: '#c8cdd4',
@@ -46,6 +61,7 @@ export const RARITIES = {
   },
   uncommon: {
     label: 'Uncommon',
+    weight: 15,
     damageMultiplier: 4,
     craftSuccessChance: 0.45,
     cardFill: '#7eef6d',
@@ -54,6 +70,7 @@ export const RARITIES = {
   },
   rare: {
     label: 'Rare',
+    weight: 75,
     damageMultiplier: 8,
     craftSuccessChance: 0.225,
     cardFill: '#5468e6',
@@ -62,6 +79,7 @@ export const RARITIES = {
   },
   epic: {
     label: 'Epic',
+    weight: 425,
     damageMultiplier: 16,
     craftSuccessChance: 0.105,
     cardFill: '#a64de6',
@@ -70,6 +88,7 @@ export const RARITIES = {
   },
   legendary: {
     label: 'Legendary',
+    weight: 3000,
     damageMultiplier: 32,
     craftSuccessChance: 0.055,
     cardFill: '#f5c542',
@@ -78,6 +97,7 @@ export const RARITIES = {
   },
   mythic: {
     label: 'Mythic',
+    weight: 125000,
     damageMultiplier: 64,
     craftSuccessChance: 0.022,
     cardFill: '#e64545',
@@ -86,6 +106,7 @@ export const RARITIES = {
   },
   divine: {
     label: 'Divine',
+    weight: 45000000,
     damageMultiplier: 128,
     craftSuccessChance: 0.0065,
     cardFill: '#9e6238',
@@ -94,6 +115,7 @@ export const RARITIES = {
   },
   secret: {
     label: 'Secret',
+    weight: 750000000,
     damageMultiplier: 256,
     craftSuccessChance: 0.0022,
     cardFill: '#4a4a4a',

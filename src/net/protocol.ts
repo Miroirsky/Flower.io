@@ -127,6 +127,7 @@ export interface NetPlayerState {
 export interface NetEnemyState {
   readonly id: number;
   readonly typeId: EnemyTypeId;
+  readonly rarity?: Rarity;
   readonly x: number;
   readonly y: number;
   readonly vx?: number;

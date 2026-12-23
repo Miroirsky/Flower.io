@@ -245,13 +245,10 @@ export class MapUI {
         nameEl.className = 'map-mob-name outlined-text';
         nameEl.textContent = mobStat.enemy.name;
 
-        const rarityMeta = RARITY_META[mobStat.enemy.rarity];
         const rarityEl = document.createElement('span');
         rarityEl.className = 'map-mob-rarity outlined-text';
-        rarityEl.textContent = rarityMeta?.label ?? mobStat.enemy.rarity;
-        if (rarityMeta) {
-          rarityEl.style.color = rarityMeta.textColor;
-        }
+        rarityEl.textContent = 'Random Rarity';
+        rarityEl.style.color = '#d8e3f0';
 
         info.append(nameEl, rarityEl);
 
@@ -354,7 +351,6 @@ export class MapUI {
 
   private buildMobTooltipContent(mobStat: MapMobSpawnStat): void {
     const { enemy, spawnChance, drops } = mobStat;
-    const rarityMeta = RARITY_META[enemy.rarity];
 
     this.mobTooltip.replaceChildren();
 
@@ -375,10 +371,8 @@ export class MapUI {
 
     const rarityEl = document.createElement('div');
     rarityEl.className = 'map-mob-tooltip-rarity outlined-text';
-    rarityEl.textContent = rarityMeta?.label ?? enemy.rarity;
-    if (rarityMeta) {
-      rarityEl.style.color = rarityMeta.textColor;
-    }
+    rarityEl.textContent = 'Random Rarity (1.15x Size • 2x HP/tier)';
+    rarityEl.style.color = '#d8e3f0';
 
     titles.append(nameEl, rarityEl);
     header.append(iconWrap, titles);
@@ -394,8 +388,8 @@ export class MapUI {
 
     statsBox.append(
       this.createTooltipStatRow('Spawn Chance', formatChancePercent(spawnChance)),
-      this.createTooltipStatRow('HP', formatStat(enemy.maxHp)),
-      this.createTooltipStatRow('Size', formatStat(enemy.radius)),
+      this.createTooltipStatRow('Base HP', formatStat(enemy.maxHp)),
+      this.createTooltipStatRow('Base Size', formatStat(enemy.radius)),
       this.createTooltipStatRow('Speed', speedText),
     );
 
@@ -437,7 +431,7 @@ export class MapUI {
 
         const label = document.createElement('span');
         label.className = 'map-mob-tooltip-drop-label outlined-text';
-        label.textContent = `${dropRarity?.label ?? drop.rarity} ${petalDef.name}`;
+        label.textContent = `${dropRarity?.label ?? drop.rarity}+ ${petalDef.name}`;
         if (dropRarity) {
           label.style.color = dropRarity.textColor;
         }

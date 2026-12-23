@@ -3,7 +3,10 @@ import {
   type GameConfigSnapshot,
 } from '../data/configStore';
 import { computePetalDamage, computePetalDps } from '../data/petals';
-import { formatCraftSuccessChance } from '../data/rarities';
+import {
+  formatCraftSuccessChance,
+  formatRarityWeight,
+} from '../data/rarities';
 import type { GameEditorContext } from '../game/Game';
 import {
   commitDraftConfiguration,
@@ -91,6 +94,7 @@ export class CreativeModeUI {
   private petalPreviewRarity = '';
   private selectedRarityId = '';
   private selectedDropsEnemyId = '';
+  private dropsPreviewEnemyRarity = '';
 
   constructor(ctx: GameEditorContext) {
     this.ctx = ctx;
@@ -453,11 +457,11 @@ export class CreativeModeUI {
         if (enemy) {
           const stats = document.createElement('div');
           stats.className = 'editor-preview-stat outlined-text';
-          stats.textContent = `Radius ${enemy.radius} • ${enemy.lootTables.length} reward tables`;
+          stats.textContent = `Base Radius ${enemy.radius} • ${enemy.drops.length} independent drops • Random Rarity`;
           const spawnTestBtn = document.createElement('button');
           spawnTestBtn.type = 'button';
           spawnTestBtn.className = 'editor-btn editor-btn-sm outlined-text';
-          spawnTestBtn.textContent = 'Spawn Nearby';
+          spawnTestBtn.textContent = 'Spawn Nearby (Random Rarity)';
           spawnTestBtn.addEventListener('click', () =>
             this.spawnEnemyNearPlayer(this.selectedEnemyId),
           );
@@ -514,7 +518,7 @@ export class CreativeModeUI {
         });
         const r = draft.rarities.items[this.selectedRarityId];
         this.previewCaption.textContent = r
-          ? `${r.label} • ${r.damageMultiplier}x DMG • ${formatCraftSuccessChance(r.craftSuccessChance)} Craft`
+          ? `${r.label} • 1:${formatRarityWeight(r.weight)} • ${r.damageMultiplier}x DMG • ${formatCraftSuccessChance(r.craftSuccessChance)} Craft`
           : 'Rarity Preview';
         if (samplePetalId && this.selectedRarityId) {
           this.previewExtra.appendChild(
@@ -530,22 +534,28 @@ export class CreativeModeUI {
           enemyId: this.selectedDropsEnemyId,
         });
         const enemy = draft.enemies[this.selectedDropsEnemyId];
+        const previewEnemyRarity =
+          this.dropsPreviewEnemyRarity &&
+          draft.rarities.items[this.dropsPreviewEnemyRarity]
+            ? this.dropsPreviewEnemyRarity
+            : draft.rarities.defaultRarity;
         this.previewCaption.textContent = enemy
-          ? `${enemy.name} Drop Overview (${enemy.lootTables.length} tables)`
+          ? `${enemy.name} Drops (${enemy.drops.length} petals)`
           : 'Drops Preview';
         if (enemy) {
           const overviewList = document.createElement('div');
           overviewList.className = 'editor-drop-overview-list';
 
-          if (enemy.lootTables.length === 0) {
+          if (enemy.drops.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'editor-preview-stat outlined-text';
-            empty.textContent = 'No reward tables configured.';
+            empty.textContent = 'No drops configured.';
             overviewList.appendChild(empty);
           } else {
-            for (const table of enemy.lootTables) {
+            for (const drop of enemy.drops) {
               const preview = new RewardTablePreview({
-                table,
+                drop,
+                enemyRarity: previewEnemyRarity,
                 variant: 'overview',
               });
               this.overviewDropPreviews.push(preview);
@@ -958,7 +968,6 @@ export class CreativeModeUI {
         configStore.updateDraft((d) => {
           d.enemies[newId] = {
             name: `New Ant ${enemyIds.length + 1}`,
-            rarity: d.rarities.defaultRarity,
             maxHp: 15,
             radius: 0.48,
             bodyColor: '#665278',
@@ -971,16 +980,11 @@ export class CreativeModeUI {
             wanderDurationMax: 3.0,
             idleDurationMin: 1.0,
             idleDurationMax: 2.6,
-            lootTables: [
+            drops: [
               {
-                chance: 0.5,
-                rewards: [
-                  {
-                    petalId: Object.keys(d.petals)[0] ?? 'sunflower',
-                    rarity: d.rarities.defaultRarity,
-                    quantity: 1,
-                  },
-                ],
+                petalId: Object.keys(d.petals)[0] ?? 'sunflower',
+                chance: 0.4,
+                minRarity: d.rarities.defaultRarity,
               },
             ],
           };
@@ -1030,25 +1034,20 @@ export class CreativeModeUI {
       }),
     );
 
-    grid.appendChild(
-      createSelectField({
-        label: 'Rarity',
-        value: enemy.rarity,
-        choices: draft.rarities.progression.map((rid) => ({
-          value: rid,
-          label: draft.rarities.items[rid]?.label ?? rid,
-        })),
-        onChange: (val) => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].rarity = val;
-          });
-        },
-      }),
-    );
+    const rarityNote = document.createElement('div');
+    rarityNote.className = 'editor-field';
+    const rarityLbl = document.createElement('span');
+    rarityLbl.className = 'editor-field-label outlined-text';
+    rarityLbl.textContent = 'Rarity';
+    const rarityVal = document.createElement('span');
+    rarityVal.className = 'editor-preview-stat outlined-text';
+    rarityVal.textContent = 'Random on spawn (1.15x size & 2x HP per rank)';
+    rarityNote.append(rarityLbl, rarityVal);
+    grid.appendChild(rarityNote);
 
     grid.appendChild(
       createNumberField({
-        label: 'Max HP',
+        label: 'Base Max HP',
         value: enemy.maxHp,
         min: 1,
         max: 100000,
@@ -1833,6 +1832,7 @@ export class CreativeModeUI {
         configStore.updateDraft((d) => {
           d.rarities.items[newId] = {
             label: `Tier ${rarityIds.length + 1}`,
+            weight: 1000000000,
             damageMultiplier: 15,
             craftSuccessChance: 0.001,
             cardFill: '#3ee8d8',
@@ -1936,6 +1936,23 @@ export class CreativeModeUI {
 
     grid.appendChild(
       createNumberField({
+        label: 'Spawn / Drop Weight (1 in N)',
+        value: rarity.weight,
+        min: 1,
+        max: 1_000_000_000_000,
+        step: 1,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.rarities.items[rid]) {
+              d.rarities.items[rid].weight = Math.max(1, val);
+            }
+          });
+        },
+      }),
+    );
+
+    grid.appendChild(
+      createNumberField({
         label: 'Damage Multiplier',
         suffix: 'x',
         value: rarity.damageMultiplier,
@@ -2027,20 +2044,30 @@ export class CreativeModeUI {
   }
 
   // =========================================================================
-  // TAB 6: ENEMY DROPS (Multiple Independent Reward Tables)
+  // TAB 6: ENEMY DROPS (Independent Per-Petal Drops + Min Rarity Pool)
   // =========================================================================
   private renderDropsTab(draft: GameConfigSnapshot): void {
     const enemyIds = Object.keys(draft.enemies);
     const topCard = document.createElement('div');
     topCard.className = 'editor-card';
 
-    topCard.appendChild(
+    if (
+      !this.dropsPreviewEnemyRarity ||
+      !draft.rarities.items[this.dropsPreviewEnemyRarity]
+    ) {
+      this.dropsPreviewEnemyRarity = draft.rarities.defaultRarity;
+    }
+
+    const topGrid = document.createElement('div');
+    topGrid.className = 'editor-form-grid';
+
+    topGrid.appendChild(
       createSelectField({
-        label: 'Select Enemy Drop Pool',
+        label: 'Select Enemy',
         value: this.selectedDropsEnemyId,
         choices: enemyIds.map((id) => ({
           value: id,
-          label: `${draft.enemies[id].name} (${draft.enemies[id].lootTables.length} tables)`,
+          label: `${draft.enemies[id].name} (${draft.enemies[id].drops.length} drops)`,
         })),
         onChange: (val) => {
           this.selectedDropsEnemyId = val;
@@ -2049,6 +2076,24 @@ export class CreativeModeUI {
         },
       }),
     );
+
+    topGrid.appendChild(
+      createSelectField({
+        label: 'Preview Enemy Rarity (÷1.5^rank)',
+        value: this.dropsPreviewEnemyRarity,
+        choices: draft.rarities.progression.map((rid, idx) => ({
+          value: rid,
+          label: `${draft.rarities.items[rid]?.label ?? rid}${idx > 0 ? ` (÷${Number(Math.pow(1.5, idx).toFixed(2))})` : ''}`,
+        })),
+        onChange: (val) => {
+          this.dropsPreviewEnemyRarity = val;
+          this.syncActiveDropPreviews();
+          this.updateLivePreview();
+        },
+      }),
+    );
+
+    topCard.appendChild(topGrid);
 
     const eid = this.selectedDropsEnemyId;
     const enemy = draft.enemies[eid];
@@ -2060,50 +2105,71 @@ export class CreativeModeUI {
     const headerRow = document.createElement('div');
     headerRow.className = 'editor-drops-header';
 
-    const title = createSectionTitle(`${enemy.name} Reward Tables`);
-    const addTableBtn = document.createElement('button');
-    addTableBtn.type = 'button';
-    addTableBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
-    addTableBtn.textContent = '+ Add Table';
-    addTableBtn.addEventListener('click', () => {
+    const title = createSectionTitle(`${enemy.name} Independent Drops`);
+    const addDropBtn = document.createElement('button');
+    addDropBtn.type = 'button';
+    addDropBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
+    addDropBtn.textContent = '+ Add Petal Drop';
+    addDropBtn.addEventListener('click', () => {
       configStore.updateDraft((d) => {
         const target = d.enemies[eid];
         if (!target) return;
-        target.lootTables.push({
+        const petalIds = Object.keys(d.petals);
+        const nextPetal =
+          petalIds[target.drops.length % petalIds.length] ??
+          petalIds[0] ??
+          'sunflower';
+        target.drops.push({
+          petalId: nextPetal,
           chance: 0.25,
-          rewards: [
-            {
-              petalId: Object.keys(d.petals)[0] ?? 'sunflower',
-              rarity: d.rarities.defaultRarity,
-              quantity: 1,
-            },
-          ],
+          minRarity: d.rarities.defaultRarity,
         });
       });
       this.renderActiveTab();
     });
-    headerRow.append(title, addTableBtn);
+    headerRow.append(title, addDropBtn);
 
-    const tablesList = document.createElement('div');
-    tablesList.className = 'editor-loot-tables-list';
+    const dropsList = document.createElement('div');
+    dropsList.className = 'editor-loot-tables-list';
 
-    if (enemy.lootTables.length === 0) {
+    if (enemy.drops.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'editor-empty-msg outlined-text';
-      empty.textContent = 'No reward tables configured for this enemy.';
-      tablesList.appendChild(empty);
+      empty.textContent = 'No petal drops configured for this enemy.';
+      dropsList.appendChild(empty);
     } else {
-      enemy.lootTables.forEach((table, tableIndex) => {
-        const tableCard = document.createElement('div');
-        tableCard.className = 'editor-loot-table-card';
+      enemy.drops.forEach((drop, dropIndex) => {
+        const dropCard = document.createElement('div');
+        dropCard.className = 'editor-loot-table-card';
 
-        // Table Header: Title + Independent Chance % + Add Reward + Delete Table
-        const tableHeader = document.createElement('div');
-        tableHeader.className = 'editor-loot-table-header';
+        const dropBody = document.createElement('div');
+        dropBody.className = 'editor-loot-table-body';
 
-        const tableTitle = document.createElement('span');
-        tableTitle.className = 'editor-loot-table-title outlined-text';
-        tableTitle.textContent = `Table #${tableIndex + 1}`;
+        const preview = new RewardTablePreview({
+          drop,
+          enemyRarity: this.dropsPreviewEnemyRarity,
+          variant: 'compact',
+        });
+        this.tableDropPreviews.push(preview);
+
+        const row = document.createElement('div');
+        row.className = 'editor-drop-row';
+
+        const petalSelect = document.createElement('select');
+        petalSelect.className = 'editor-select editor-drop-select';
+        for (const [pid, p] of Object.entries(draft.petals)) {
+          const opt = document.createElement('option');
+          opt.value = pid;
+          opt.textContent = p.name;
+          if (pid === drop.petalId) opt.selected = true;
+          petalSelect.appendChild(opt);
+        }
+        petalSelect.addEventListener('change', () => {
+          configStore.updateDraft((d) => {
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.petalId = petalSelect.value;
+          });
+        });
 
         const chanceWrap = document.createElement('label');
         chanceWrap.className = 'editor-drop-mini-field';
@@ -2113,166 +2179,59 @@ export class CreativeModeUI {
         chanceInput.min = '0';
         chanceInput.max = '100';
         chanceInput.step = '0.5';
-        chanceInput.title = 'Independent table roll chance (%)';
-        chanceInput.value = String(Math.round(table.chance * 100 * 100) / 100);
+        chanceInput.title = 'Independent petal drop chance (%)';
+        chanceInput.value = String(Math.round(drop.chance * 100 * 100) / 100);
         chanceInput.addEventListener('change', () => {
           const pct = Math.max(0, Math.min(100, Number(chanceInput.value) || 0));
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]?.lootTables[tableIndex]) {
-              d.enemies[eid].lootTables[tableIndex].chance = pct / 100;
-            }
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.chance = pct / 100;
           });
         });
         const chanceLbl = document.createElement('span');
         chanceLbl.className = 'outlined-text';
-        chanceLbl.textContent = '% chance';
+        chanceLbl.textContent = '%';
         chanceWrap.append(chanceInput, chanceLbl);
 
-        const addRewardBtn = document.createElement('button');
-        addRewardBtn.type = 'button';
-        addRewardBtn.className = 'editor-chip-btn outlined-text';
-        addRewardBtn.textContent = '+ OR Reward';
-        addRewardBtn.addEventListener('click', () => {
-          configStore.updateDraft((d) => {
-            const t = d.enemies[eid]?.lootTables[tableIndex];
-            if (!t) return;
-            const petalIds = Object.keys(d.petals);
-            const nextPetal = petalIds[t.rewards.length % petalIds.length] ?? petalIds[0] ?? 'sunflower';
-            t.rewards.push({
-              petalId: nextPetal,
-              rarity: d.rarities.defaultRarity,
-              quantity: 1,
-            });
-          });
-          this.renderActiveTab();
-        });
-
-        const delTableBtn = document.createElement('button');
-        delTableBtn.type = 'button';
-        delTableBtn.className = 'editor-icon-danger-btn';
-        delTableBtn.title = 'Remove Reward Table';
-        delTableBtn.textContent = '✕';
-        delTableBtn.addEventListener('click', () => {
-          configStore.updateDraft((d) => {
-            d.enemies[eid]?.lootTables.splice(tableIndex, 1);
-          });
-          this.renderActiveTab();
-        });
-
-        tableHeader.append(tableTitle, chanceWrap, addRewardBtn, delTableBtn);
-        tableCard.appendChild(tableHeader);
-
-        // Two-column body: animated single-petal preview on the left, editable OR rewards on the right
-        const tableBody = document.createElement('div');
-        tableBody.className = 'editor-loot-table-body';
-
-        const tablePreview = new RewardTablePreview({
-          table,
-          variant: 'compact',
-        });
-        this.tableDropPreviews.push(tablePreview);
-
-        // Reward options inside this table (mutually exclusive OR choices when table succeeds)
-        const rewardsList = document.createElement('div');
-        rewardsList.className = 'editor-drops-list';
-
-        if (table.rewards.length === 0) {
-          const emptyOpt = document.createElement('p');
-          emptyOpt.className = 'editor-empty-msg outlined-text';
-          emptyOpt.textContent = 'Empty table (drops nothing). Click "+ OR Reward".';
-          rewardsList.appendChild(emptyOpt);
-        } else {
-          table.rewards.forEach((reward, rewardIndex) => {
-            if (rewardIndex > 0) {
-              const orDivider = document.createElement('div');
-              orDivider.className = 'editor-or-divider outlined-text';
-              orDivider.textContent = 'OR';
-              rewardsList.appendChild(orDivider);
-            }
-
-            const row = document.createElement('div');
-            row.className = 'editor-drop-row';
-
-            const petalSelect = document.createElement('select');
-            petalSelect.className = 'editor-select editor-drop-select';
-            for (const [pid, p] of Object.entries(draft.petals)) {
-              const opt = document.createElement('option');
-              opt.value = pid;
-              opt.textContent = p.name;
-              if (pid === reward.petalId) opt.selected = true;
-              petalSelect.appendChild(opt);
-            }
-            petalSelect.addEventListener('change', () => {
-              configStore.updateDraft((d) => {
-                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
-                if (opt) opt.petalId = petalSelect.value;
-              });
-            });
-
-            const raritySelect = document.createElement('select');
-            raritySelect.className = 'editor-select editor-drop-select';
-            for (const rid of draft.rarities.progression) {
-              const opt = document.createElement('option');
-              opt.value = rid;
-              opt.textContent = draft.rarities.items[rid]?.label ?? rid;
-              if (rid === reward.rarity) opt.selected = true;
-              raritySelect.appendChild(opt);
-            }
-            raritySelect.addEventListener('change', () => {
-              configStore.updateDraft((d) => {
-                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
-                if (opt) opt.rarity = raritySelect.value;
-              });
-            });
-
-            const qtyWrap = document.createElement('label');
-            qtyWrap.className = 'editor-drop-mini-field';
-            const qtyLbl = document.createElement('span');
-            qtyLbl.className = 'outlined-text';
-            qtyLbl.textContent = 'x';
-            const qtyInput = document.createElement('input');
-            qtyInput.type = 'number';
-            qtyInput.className = 'editor-input editor-drop-qty';
-            qtyInput.min = '1';
-            qtyInput.max = '999';
-            qtyInput.step = '1';
-            qtyInput.title = 'Reward Quantity';
-            qtyInput.value = String(Math.max(1, Math.floor(reward.quantity ?? 1)));
-            qtyInput.addEventListener('change', () => {
-              const qty = Math.max(1, Math.round(Number(qtyInput.value) || 1));
-              configStore.updateDraft((d) => {
-                const opt = d.enemies[eid]?.lootTables[tableIndex]?.rewards[rewardIndex];
-                if (opt) opt.quantity = qty;
-              });
-            });
-            qtyWrap.append(qtyLbl, qtyInput);
-
-            const delRewardBtn = document.createElement('button');
-            delRewardBtn.type = 'button';
-            delRewardBtn.className = 'editor-icon-danger-btn';
-            delRewardBtn.title = 'Remove Reward Option';
-            delRewardBtn.textContent = '✕';
-            delRewardBtn.addEventListener('click', () => {
-              configStore.updateDraft((d) => {
-                d.enemies[eid]?.lootTables[tableIndex]?.rewards.splice(rewardIndex, 1);
-              });
-              this.renderActiveTab();
-            });
-
-            row.append(petalSelect, raritySelect, qtyWrap, delRewardBtn);
-            rewardsList.appendChild(row);
-          });
+        const minRaritySelect = document.createElement('select');
+        minRaritySelect.className = 'editor-select editor-drop-select';
+        minRaritySelect.title = 'Minimum Rarity';
+        for (const rid of draft.rarities.progression) {
+          const opt = document.createElement('option');
+          opt.value = rid;
+          opt.textContent = `Min: ${draft.rarities.items[rid]?.label ?? rid}`;
+          if (rid === drop.minRarity) opt.selected = true;
+          minRaritySelect.appendChild(opt);
         }
+        minRaritySelect.addEventListener('change', () => {
+          configStore.updateDraft((d) => {
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.minRarity = minRaritySelect.value;
+          });
+        });
 
-        tableBody.append(tablePreview.element, rewardsList);
-        tableCard.appendChild(tableBody);
-        tablesList.appendChild(tableCard);
+        const delDropBtn = document.createElement('button');
+        delDropBtn.type = 'button';
+        delDropBtn.className = 'editor-icon-danger-btn';
+        delDropBtn.title = 'Remove Petal Drop';
+        delDropBtn.textContent = '✕';
+        delDropBtn.addEventListener('click', () => {
+          configStore.updateDraft((d) => {
+            d.enemies[eid]?.drops.splice(dropIndex, 1);
+          });
+          this.renderActiveTab();
+        });
+
+        row.append(petalSelect, chanceWrap, minRaritySelect, delDropBtn);
+        dropBody.append(preview.element, row);
+        dropCard.appendChild(dropBody);
+        dropsList.appendChild(dropCard);
       });
     }
 
     const listCard = document.createElement('div');
     listCard.className = 'editor-card';
-    listCard.append(headerRow, tablesList);
+    listCard.append(headerRow, dropsList);
     this.contentArea.append(topCard, listCard);
   }
 
@@ -2341,18 +2300,24 @@ export class CreativeModeUI {
     this.tableDropPreviews.length = 0;
   }
 
-  /** Keeps individual reward table previews synced immediately on draft edits without remounting. */
+  /** Keeps individual drop previews synced immediately on draft edits without remounting. */
   private syncActiveDropPreviews(): void {
     if (this.activeTab !== 'drops') {
       return;
     }
-    const enemy = configStore.getDraftSnapshot().enemies[this.selectedDropsEnemyId];
+    const draft = configStore.getDraftSnapshot();
+    const enemy = draft.enemies[this.selectedDropsEnemyId];
     if (!enemy) {
       return;
     }
-    if (this.tableDropPreviews.length === enemy.lootTables.length) {
-      for (let i = 0; i < enemy.lootTables.length; i++) {
-        this.tableDropPreviews[i].update(enemy.lootTables[i]);
+    const previewRarity =
+      this.dropsPreviewEnemyRarity &&
+      draft.rarities.items[this.dropsPreviewEnemyRarity]
+        ? this.dropsPreviewEnemyRarity
+        : draft.rarities.defaultRarity;
+    if (this.tableDropPreviews.length === enemy.drops.length) {
+      for (let i = 0; i < enemy.drops.length; i++) {
+        this.tableDropPreviews[i].update(enemy.drops[i], previewRarity);
       }
     }
   }
