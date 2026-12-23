@@ -7,7 +7,7 @@ export const DEFAULT_PETAL_RARITY = 'basic' as const;
  * Per-rank divisor applied to drop rarity weights when killed enemy has rarity rank > 0.
  * Effective divisor = ENEMY_RARITY_DROP_WEIGHT_DIVISOR ^ enemyRarityRank (e.g. Common = 1.5, Uncommon = 1.5^2).
  */
-export const ENEMY_RARITY_DROP_WEIGHT_DIVISOR = 1.5;
+export const ENEMY_RARITY_DROP_WEIGHT_DIVISOR = 2;
 
 /** Cumulative enemy size (radius) multiplier per rarity rank above Basic (1.15^rank). */
 export const ENEMY_RARITY_SIZE_MULTIPLIER = 1.15;
