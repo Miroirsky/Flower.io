@@ -1,10 +1,13 @@
 import { Texture } from 'pixi.js';
+import daisyUrl from '../../assets/Petals/Daisy.png';
 import roseUrl from '../../assets/Petals/Rose.png';
 import sunflowerUrl from '../../assets/Petals/Sunflower.png';
 
 const PETAL_SPRITE_URLS: Readonly<Record<string, string>> = {
   sunflower: sunflowerUrl,
   rose: roseUrl,
+  daisy: daisyUrl,
+  custom_petal: daisyUrl,
 };
 
 const cachedTextures = new Map<string, Texture>();
@@ -54,9 +57,15 @@ export function preloadPetalSpriteTextures(): Promise<void> {
   }
 
   const entries = Object.entries(PETAL_SPRITE_URLS);
+  const urlPromises = new Map<string, Promise<Texture | null>>();
   loadPromise = Promise.all(
     entries.map(async ([key, url]) => {
-      const tex = await loadImageTexture(url);
+      let texPromise = urlPromises.get(url);
+      if (!texPromise) {
+        texPromise = loadImageTexture(url);
+        urlPromises.set(url, texPromise);
+      }
+      const tex = await texPromise;
       if (tex) {
         cachedTextures.set(key, tex);
       }
