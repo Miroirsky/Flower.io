@@ -1589,7 +1589,6 @@ export class CreativeModeUI {
     hitboxCard.appendChild(this.petalCollisionEditor.element);
 
     const isDaisy =
-      pid.toLowerCase() === 'custom_petal' ||
       pid.toLowerCase() === 'daisy' ||
       petal.name.trim().toLowerCase() === 'daisy' ||
       Boolean(petal.special);

@@ -10,14 +10,12 @@ const PETAL_SPRITE_URLS: Readonly<Record<string, string>> = {
   sunflower: sunflowerUrl,
   rose: roseUrl,
   daisy: daisyUrl,
-  custom_petal: daisyUrl,
 };
 
 const PETAL_BACK_SPRITE_URLS: Readonly<Record<string, string>> = {
   sunflower: sunflowerBackUrl,
   rose: roseBackUrl,
   daisy: daisyBackUrl,
-  custom_petal: daisyBackUrl,
 };
 
 const cachedTextures = new Map<string, Texture>();

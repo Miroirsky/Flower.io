@@ -481,6 +481,15 @@ export class Game {
       });
     }
 
+    // Advance enemies and resolve enemy-enemy + enemy-player collisions before syncing camera/visuals
+    this.enemySystem.updateSimulation(
+      this.player,
+      deltaTime,
+      this.viewportWidth,
+      this.viewportHeight,
+      this.pixelsPerWorldUnit,
+    );
+
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
     this.grassLayer?.update(
@@ -513,7 +522,7 @@ export class Game {
       effectiveMaxSpeed,
     );
 
-    // Update orbiting petals, resolve petal-enemy combat, update enemies/loot, and sync HUD cooldowns
+    // Update orbiting petals, resolve petal-enemy combat, sync enemies/loot, and update HUD cooldowns
     this.petalSystem.update(
       this.player,
       this.enemySystem.getEnemies(),
@@ -523,7 +532,7 @@ export class Game {
       this.pixelsPerWorldUnit,
     );
     this.combatSystem.update(this.petalSystem, this.enemySystem);
-    this.enemySystem.update(
+    this.enemySystem.syncVisualsAndLoot(
       this.player,
       deltaTime,
       this.viewportWidth,

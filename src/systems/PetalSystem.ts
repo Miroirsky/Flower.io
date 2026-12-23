@@ -5,7 +5,7 @@ import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import type { InventoryManager } from './InventoryManager';
 
-const DAISY_PETAL_ID = 'custom_petal';
+const DAISY_PETAL_ID = 'daisy';
 /** Default max distance (world units) from the player within which Daisy detects enemies. */
 const DAISY_DEFAULT_DETECTION_RADIUS = 6;
 /** Default max distance (world units) a Daisy can travel away from the player while chasing. */
@@ -43,7 +43,7 @@ function normalizeAngleRad(angle: number): number {
 function isDaisyPetal(petal: Petal): boolean {
   const id = petal.definition.id.toLowerCase();
   const name = petal.definition.name.trim().toLowerCase();
-  return id === DAISY_PETAL_ID || id === 'daisy' || name === 'daisy';
+  return id === DAISY_PETAL_ID || name === 'daisy';
 }
 
 export interface PetalSlotCooldownState {

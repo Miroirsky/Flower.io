@@ -80,7 +80,7 @@ export const PETALS = {
     tip: 'Good for quick damaging but low damage per hit.',
     description: 'A classic flower known for its beauty and fragrance.',
   },
-  custom_petal: {
+  daisy: {
     name: 'Daisy',
     damage: 0.2,
     cooldown: 1,

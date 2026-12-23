@@ -60,7 +60,11 @@ export class EnemySystem {
     return this.lootDrops;
   }
 
-  public update(
+  /**
+   * Advances enemy spawning, AI movement, and resolves enemy-enemy, enemy-player,
+   * and map collisions before camera/petals/combat sync.
+   */
+  public updateSimulation(
     player: Player,
     deltaTime: number,
     viewportWidth: number,
@@ -71,7 +75,6 @@ export class EnemySystem {
     const centerY = viewportHeight * 0.5;
     const halfViewW = centerX / pixelsPerWorldUnit;
     const halfViewH = centerY / pixelsPerWorldUnit;
-    const screenRadius = Math.hypot(halfViewW, halfViewH);
 
     // 1. Periodic spawn attempts applied independently to every spawnable grass tile
     this.spawnTimer += deltaTime;
@@ -84,7 +87,7 @@ export class EnemySystem {
       }
     }
 
-    // 2. Update all active enemies, enforce 3-tile home leash, and lazily sync visible views
+    // 2. Update all active enemies and enforce map collisions + 3-tile home leash
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (!enemy.isAlive()) {
@@ -98,6 +101,35 @@ export class EnemySystem {
       }
       if (enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
         resolveCircleMapCollision(enemy.position, enemy.radius);
+      }
+    }
+
+    // 3. Resolve enemy-enemy and enemy-player collisions (2 passes for crisp crowd & wall stability)
+    this.resolveEntityCollisions(player);
+  }
+
+  /**
+   * Lazily attaches/detaches and syncs visible enemy views, and updates/collects/despawns loot drops.
+   */
+  public syncVisualsAndLoot(
+    player: Player,
+    deltaTime: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    const centerX = viewportWidth * 0.5;
+    const centerY = viewportHeight * 0.5;
+    const halfViewW = centerX / pixelsPerWorldUnit;
+    const halfViewH = centerY / pixelsPerWorldUnit;
+    const screenRadius = Math.hypot(halfViewW, halfViewH);
+
+    // 1. Lazily attach/detach and sync visible enemy views
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const enemy = this.enemies[i];
+      if (!enemy.isAlive()) {
+        this.removeEnemyAt(i);
+        continue;
       }
 
       const dx = Math.abs(enemy.position.x - player.position.x);
@@ -133,7 +165,7 @@ export class EnemySystem {
       }
     }
 
-    // 3. Update, collect, & despawn loot drops
+    // 2. Update, collect, & despawn loot drops
     const pickupDistance = player.radius + GAME_CONFIG.loot.pickupRadius;
     const lootDespawnDist =
       screenRadius + GAME_CONFIG.loot.despawnBufferBeyondScreen;
@@ -168,6 +200,168 @@ export class EnemySystem {
         centerY,
         pixelsPerWorldUnit,
       );
+    }
+  }
+
+  /**
+   * Resolves circle-circle collisions between all enemies (using a spatial hash grid)
+   * and between enemies and the player, while keeping everyone out of solid map rocks.
+   */
+  private resolveEntityCollisions(player: Player): void {
+    const count = this.enemies.length;
+    if (count === 0) {
+      return;
+    }
+
+    let maxRadius = player.radius;
+    for (let i = 0; i < count; i++) {
+      const r = this.enemies[i].radius;
+      if (r > maxRadius) {
+        maxRadius = r;
+      }
+    }
+    const cellSize = Math.max(2, maxRadius * 2);
+    const invCellSize = 1 / cellSize;
+
+    const resolvePair = (a: Enemy, b: Enemy): void => {
+      const minDist = a.radius + b.radius;
+      const dx = b.position.x - a.position.x;
+      const dy = b.position.y - a.position.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq >= minDist * minDist) {
+        return;
+      }
+
+      let nx: number;
+      let ny: number;
+      let dist: number;
+      if (distSq > 1e-8) {
+        dist = Math.sqrt(distSq);
+        nx = dx / dist;
+        ny = dy / dist;
+      } else {
+        const angle = (((a.id * 1664525 + b.id * 1013904223) >>> 0) / 4294967296) * Math.PI * 2;
+        nx = Math.cos(angle);
+        ny = Math.sin(angle);
+        dist = 0;
+      }
+
+      const overlap = minDist - dist;
+      const invMassA = 1 / Math.max(0.01, a.radius * a.radius);
+      const invMassB = 1 / Math.max(0.01, b.radius * b.radius);
+      const invSum = invMassA + invMassB;
+      const pushA = overlap * (invMassA / invSum);
+      const pushB = overlap * (invMassB / invSum);
+
+      a.position.x -= nx * pushA;
+      a.position.y -= ny * pushA;
+      b.position.x += nx * pushB;
+      b.position.y += ny * pushB;
+
+      resolveCircleMapCollision(a.position, a.radius);
+      resolveCircleMapCollision(b.position, b.radius);
+    };
+
+    const grid = new Map<number, Enemy[]>();
+    const cellKey = (cx: number, cy: number): number =>
+      ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+
+    const playerInvMass = 1 / Math.max(0.01, player.radius * player.radius);
+
+    for (let pass = 0; pass < 2; pass++) {
+      // Build spatial hash for enemy-enemy collisions
+      grid.clear();
+      for (let i = 0; i < count; i++) {
+        const enemy = this.enemies[i];
+        const cx = Math.floor(enemy.position.x * invCellSize);
+        const cy = Math.floor(enemy.position.y * invCellSize);
+        const key = cellKey(cx, cy);
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(enemy);
+      }
+
+      // 1. Enemy vs Enemy
+      for (let i = 0; i < count; i++) {
+        const enemy = this.enemies[i];
+        const cx = Math.floor(enemy.position.x * invCellSize);
+        const cy = Math.floor(enemy.position.y * invCellSize);
+
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const bucket = grid.get(cellKey(cx + ox, cy + oy));
+            if (!bucket) {
+              continue;
+            }
+            for (let j = 0; j < bucket.length; j++) {
+              const other = bucket[j];
+              if (other.id <= enemy.id) {
+                continue;
+              }
+              resolvePair(enemy, other);
+            }
+          }
+        }
+      }
+
+      // 2. Enemy vs Player (using spatial neighborhood around the player)
+      const pCx = Math.floor(player.position.x * invCellSize);
+      const pCy = Math.floor(player.position.y * invCellSize);
+      let playerMoved = false;
+
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const bucket = grid.get(cellKey(pCx + ox, pCy + oy));
+          if (!bucket) {
+            continue;
+          }
+          for (let j = 0; j < bucket.length; j++) {
+            const enemy = bucket[j];
+            const minDist = player.radius + enemy.radius;
+            const dx = enemy.position.x - player.position.x;
+            const dy = enemy.position.y - player.position.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq >= minDist * minDist) {
+              continue;
+            }
+
+            let nx: number;
+            let ny: number;
+            let dist: number;
+            if (distSq > 1e-8) {
+              dist = Math.sqrt(distSq);
+              nx = dx / dist;
+              ny = dy / dist;
+            } else {
+              const angle = ((enemy.id * 2.399963) % (Math.PI * 2));
+              nx = Math.cos(angle);
+              ny = Math.sin(angle);
+              dist = 0;
+            }
+
+            const overlap = minDist - dist;
+            const enemyInvMass = 1 / Math.max(0.01, enemy.radius * enemy.radius);
+            const invSum = playerInvMass + enemyInvMass;
+            const pushPlayer = overlap * (playerInvMass / invSum);
+            const pushEnemy = overlap * (enemyInvMass / invSum);
+
+            player.position.x -= nx * pushPlayer;
+            player.position.y -= ny * pushPlayer;
+            enemy.position.x += nx * pushEnemy;
+            enemy.position.y += ny * pushEnemy;
+            playerMoved = true;
+
+            resolveCircleMapCollision(enemy.position, enemy.radius);
+          }
+        }
+      }
+
+      if (playerMoved) {
+        resolveCircleMapCollision(player.position, player.radius);
+      }
     }
   }
 
