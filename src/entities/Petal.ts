@@ -5,7 +5,6 @@ import {
   type PetalDefinition,
 } from '../data/petals';
 import { RARITY_META } from '../data/rarities';
-import { GAME_CONFIG } from '../game/config';
 import {
   getPetalBackSpriteTexture,
   getPetalSpriteTexture,
@@ -24,22 +23,29 @@ export class Petal {
   public readonly worldPosition: Vec2 = { x: 0, y: 0 };
 
   private readonly targetOffset: Vec2 = { x: 0, y: 0 };
-  private alive = true;
+  private alive = false;
   private destroyed = false;
   private cooldownRemaining = 0;
-  private respawnAnimElapsed = 0;
   private petalBackSprite: Sprite | null = null;
   private petalSprite: Sprite | null = null;
   private fallbackBody: Graphics | null = null;
   private collisionBoxDebug: Graphics | null = null;
   private lastOrbitAngle = 0;
 
-  constructor(item: InventoryItem) {
+  constructor(item: InventoryItem, startGrown = false) {
     this.item = item;
     this.definition =
       PETAL_DEFINITIONS[item.petalId] ??
       Object.values(PETAL_DEFINITIONS)[0];
     this.view = new Container();
+
+    if (startGrown || this.definition.cooldown <= 0) {
+      this.alive = true;
+      this.cooldownRemaining = 0;
+    } else {
+      this.alive = false;
+      this.cooldownRemaining = this.definition.cooldown;
+    }
 
     if (hasPetalSpriteAsset(this.definition.id)) {
       this.attachPetalSprite();
@@ -142,15 +148,16 @@ export class Petal {
     return this.definition.cooldown;
   }
 
-  /** Eased [0..1] progress of the spawn animation from player center to orbit position. */
+  /** Linear [0..1] growth progress over the cooldown duration (1 once fully grown / alive). */
   public getSpawnProgress(): number {
-    const duration = GAME_CONFIG.petals.respawnPopDuration;
-    if (duration <= 0) {
+    if (this.alive) {
       return 1;
     }
-    const t = Math.max(0, Math.min(1, this.respawnAnimElapsed / duration));
-    const inv = 1 - t;
-    return 1 - inv * inv * inv;
+    const total = this.definition.cooldown;
+    if (total <= 0) {
+      return 1;
+    }
+    return Math.max(0, Math.min(1, 1 - this.cooldownRemaining / total));
   }
 
   /** Final damage = base petal damage * instance rarity multiplier. */
@@ -158,7 +165,7 @@ export class Petal {
     return computePetalDamage(this.definition.id, this.item.rarity);
   }
 
-  /** Destroys the petal on impact and starts its respawn cooldown. */
+  /** Destroys the petal on impact and starts regrowing it over its cooldown duration. */
   public triggerDestroy(): void {
     if (!this.alive) {
       return;
@@ -171,22 +178,14 @@ export class Petal {
   }
 
   public update(deltaTime: number): void {
-    const popDuration = GAME_CONFIG.petals.respawnPopDuration;
     if (!this.alive) {
-      this.cooldownRemaining -= deltaTime;
+      this.cooldownRemaining -= Math.max(deltaTime, 0);
       if (this.cooldownRemaining <= 0) {
         this.cooldownRemaining = 0;
         this.alive = true;
-        this.respawnAnimElapsed = 0;
         this.targetOffset.x = 0;
         this.targetOffset.y = 0;
-        this.view.visible = true;
       }
-    } else if (this.respawnAnimElapsed < popDuration) {
-      this.respawnAnimElapsed = Math.min(
-        this.respawnAnimElapsed + deltaTime,
-        popDuration,
-      );
     }
   }
 
@@ -257,11 +256,11 @@ export class Petal {
     const screenX = centerX + (this.worldPosition.x - cameraX) * pixelsPerWorldUnit;
     const screenY = centerY + (this.worldPosition.y - cameraY) * pixelsPerWorldUnit;
 
-    const spawnProgress = this.getSpawnProgress();
-    const popScale = 0.4 + 0.6 * spawnProgress;
-    const scale = (pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * popScale;
+    const growthProgress = this.getSpawnProgress();
+    const scale =
+      (pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) * growthProgress;
 
-    this.view.visible = this.alive;
+    this.view.visible = this.alive || growthProgress > 0.001;
     this.view.position.set(screenX, screenY);
     this.view.scale.set(scale);
 

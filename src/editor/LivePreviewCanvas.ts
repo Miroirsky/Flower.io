@@ -174,11 +174,14 @@ export class LivePreviewCanvas {
       if (!petalDef) return;
 
       const player = new Player(0, 0);
-      const petal = new Petal({
-        instanceId: 'preview_petal',
-        petalId: scene.petalId,
-        rarity,
-      });
+      const petal = new Petal(
+        {
+          instanceId: 'preview_petal',
+          petalId: scene.petalId,
+          rarity,
+        },
+        true,
+      );
       const drop = new LootDrop(scene.petalId, rarity, 0, 0, 0);
       drop.update(1);
 

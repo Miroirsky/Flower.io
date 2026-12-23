@@ -83,16 +83,16 @@ export const PETALS = {
   custom_petal: {
     name: 'Daisy',
     damage: 0.1,
-    cooldown: 0.12,
+    cooldown: 0.5,
     radius: 0.125,
     rotation: 180,
     offset: 0.7,
     size: 1.5,
     collisionBox: {
       offsetX: 0,
-      offsetY: 0.123,
-      width: 0.21,
-      height: 0.41,
+      offsetY: 0.087,
+      width: 0.203,
+      height: 0.207,
     },
     icon: {
       size: 2.4,
