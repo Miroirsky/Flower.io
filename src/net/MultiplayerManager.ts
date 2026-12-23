@@ -37,6 +37,8 @@ import {
   type PartyInviteInfo,
   type ServerInfoSnapshot,
   type ServerListing,
+  type WireInputTuple,
+  type WireSnapshotMeta,
 } from './protocol';
 import { RemotePlayerVisual } from './RemotePlayerVisual';
 import { ServerDirectory } from './ServerDirectory';
@@ -46,6 +48,13 @@ import {
   type HostTransportStatus,
   type NetConnection,
 } from './Transport';
+import {
+  decodeWireInput,
+  decodeWireSnapshot,
+  encodeWireInput,
+  encodeWireSnapshot,
+  type PlayerMetaCache,
+} from './wireCodec';
 
 const PLAYER_NAME_STORAGE_KEY = 'flowerio_player_name_v1';
 const HOST_CONFIG_STORAGE_KEY = 'flowerio_host_config_v1';
@@ -53,12 +62,12 @@ const SNAPSHOT_INTERVAL_SEC = 1 / 20;
 const RELAY_SNAPSHOT_INTERVAL_SEC = 1 / 16;
 const CLIENT_INPUT_INTERVAL_SEC = 1 / 25;
 const RELAY_INPUT_INTERVAL_SEC = 1 / 20;
+const IDLE_INPUT_KEEPALIVE_SEC = 0.25;
+const PING_INTERVAL_SEC = 2.5;
+const UI_HUD_REFRESH_INTERVAL_SEC = 0.25;
+const MAX_PREDICTION_HISTORY = 32;
 const INVITE_TTL_MS = 35000;
 const TRANSFER_TOKEN_TTL_MS = 25000;
-
-function r2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
 
 export type MultiplayerMode = 'solo' | 'host' | 'client' | 'connecting';
 
@@ -93,6 +102,8 @@ export interface MultiplayerUISnapshot {
   readonly serverListings: ServerListing[];
   readonly statusMessage: string | null;
   readonly lastError: string | null;
+  readonly pingMs: number | null;
+  readonly connectionKind: NetConnection['kind'] | null;
 }
 
 interface HostClientRecord {
@@ -106,6 +117,13 @@ interface HostClientRecord {
   viewportHalfW: number;
   viewportHalfH: number;
   lastInputSeq: number;
+  lastSentMetaVersion: number;
+}
+
+interface PredictionHistoryEntry {
+  readonly seq: number;
+  x: number;
+  y: number;
 }
 
 export interface MultiplayerManagerDeps {
@@ -211,19 +229,29 @@ export class MultiplayerManager {
   >();
   private hostClientSeq = 1;
   private hostPartySeq = 1;
+  private hostMetaVersion = 1;
   private hostSnapshotTick = 0;
   private hostSnapshotTimer = 0;
+  private hostHudRefreshTimer = 0;
+  private readonly reusableParticipants: SimulationPlayerParticipant[] = [];
 
   // --- Client-mode state ---
   private clientConn: NetConnection | null = null;
   private clientServerInfo: ServerInfoSnapshot | null = null;
   private clientPlayers = new Map<string, NetPlayerState>();
+  private readonly clientPlayerMeta: PlayerMetaCache = new Map();
   private readonly clientRemoteVisuals = new Map<string, RemotePlayerVisual>();
   private clientParties: PartyInfo[] = [];
   private clientEnemies: NetEnemyState[] = [];
   private clientLoot: NetLootState[] = [];
   private clientInputSeq = 0;
   private clientInputTimer = 0;
+  private clientIdleSinceLastInputSec = 0;
+  private lastSentInputTuple: WireInputTuple | null = null;
+  private readonly clientPredHistory: PredictionHistoryEntry[] = [];
+  private clientPingTimer = 0;
+  private clientPingMs: number | null = null;
+  private clientHudRefreshTimer = 0;
   private clientConnectEpoch = 0;
   private hasReceivedFirstSnapshot = false;
 
@@ -294,6 +322,7 @@ export class MultiplayerManager {
     if (this.mode === 'client' && this.clientConn?.isOpen()) {
       this.clientConn.send({ type: 'SET_NAME', name: this.playerName });
     } else if (this.mode === 'host') {
+      this.hostMetaVersion++;
       this.broadcastServerInfo();
     }
     this.notifyListeners();
@@ -381,6 +410,9 @@ export class MultiplayerManager {
       serverListings: this.directory.getListings(),
       statusMessage: this.statusMessage,
       lastError: this.lastError,
+      pingMs: this.mode === 'client' ? this.clientPingMs : null,
+      connectionKind:
+        this.mode === 'client' ? (this.clientConn?.kind ?? null) : null,
     };
   }
 
@@ -570,6 +602,7 @@ export class MultiplayerManager {
     }
 
     this.directory.updateAdvertisingVisibility(nextConfig.isPublic);
+    this.hostMetaVersion++;
     this.statusMessage = `Hosting "${nextConfig.serverName}" (${nextConfig.joinCode})`;
     this.broadcastServerInfo();
     this.emitToast('Server settings updated!', 'success');
@@ -892,16 +925,16 @@ export class MultiplayerManager {
       }
     }
 
-    // 2. Build participants list (Host + all remote clients)
-    const participants: SimulationPlayerParticipant[] = [
-      {
-        id: this.localPlayerId,
-        player: this.deps.localPlayer,
-        partyId: this.getHostPlayerPartyId(this.localPlayerId),
-        halfViewW: localHalfViewW,
-        halfViewH: localHalfViewH,
-      },
-    ];
+    // 2. Build participants list (Host + all remote clients), reusing array to avoid GC churn
+    const participants = this.reusableParticipants;
+    participants.length = 0;
+    participants.push({
+      id: this.localPlayerId,
+      player: this.deps.localPlayer,
+      partyId: this.getHostPlayerPartyId(this.localPlayerId),
+      halfViewW: localHalfViewW,
+      halfViewH: localHalfViewH,
+    });
     for (const client of this.hostClients.values()) {
       participants.push({
         id: client.id,
@@ -1012,10 +1045,20 @@ export class MultiplayerManager {
       this.hostSnapshotTimer = 0;
       this.broadcastHostSnapshots();
     }
+
+    // 8. Periodically refresh party HUD HP bars on Host (~4 Hz when in a party)
+    if (localParty) {
+      this.hostHudRefreshTimer += deltaTime;
+      if (this.hostHudRefreshTimer >= UI_HUD_REFRESH_INTERVAL_SEC) {
+        this.hostHudRefreshTimer = 0;
+        this.notifyListeners();
+      }
+    }
   }
 
   /**
-   * Advances Client-side frame: sends input to Host and renders host-synced world state.
+   * Advances Client-side frame: sends compact deduplicated inputs to Host,
+   * tracks live ping, and smoothly renders host-synced world state at native FPS.
    */
   public updateClientFrame(
     input: Omit<ClientInputState, 'seq'>,
@@ -1029,42 +1072,68 @@ export class MultiplayerManager {
     const camX = this.deps.localPlayer.position.x;
     const camY = this.deps.localPlayer.position.y;
 
-    // 1. Send local input to Host (~25 Hz P2P/local, ~20 Hz relay)
+    // 1. Send compact wire input to Host (~25 Hz P2P/local, ~20 Hz relay, 4 Hz idle keepalive)
     this.clientInputTimer += deltaTime;
+    this.clientIdleSinceLastInputSec += deltaTime;
     const inputInterval =
       this.clientConn?.kind === 'relay'
         ? RELAY_INPUT_INTERVAL_SEC
         : CLIENT_INPUT_INTERVAL_SEC;
     if (this.clientConn?.isOpen() && this.clientInputTimer >= inputInterval) {
       this.clientInputTimer = 0;
-      this.clientInputSeq += 1;
-      this.clientConn.send({
-        type: 'INPUT',
-        input: {
-          ...input,
-          cursorOffsetX: r2(input.cursorOffsetX),
-          cursorOffsetY: r2(input.cursorOffsetY),
-          keyboardDirX: r2(input.keyboardDirX),
-          keyboardDirY: r2(input.keyboardDirY),
-          viewportHalfW: r2(input.viewportHalfW),
-          viewportHalfH: r2(input.viewportHalfH),
-          seq: this.clientInputSeq,
-        },
-      });
+      const nextSeq = this.clientInputSeq + 1;
+      const wireTuple = encodeWireInput({ ...input, seq: nextSeq });
+      const changed = !areWireInputsEqual(this.lastSentInputTuple, wireTuple);
+
+      if (changed || this.clientIdleSinceLastInputSec >= IDLE_INPUT_KEEPALIVE_SEC) {
+        this.clientInputSeq = nextSeq;
+        this.lastSentInputTuple = wireTuple;
+        this.clientIdleSinceLastInputSec = 0;
+        this.clientPredHistory.push({
+          seq: nextSeq,
+          x: this.deps.localPlayer.position.x,
+          y: this.deps.localPlayer.position.y,
+        });
+        if (this.clientPredHistory.length > MAX_PREDICTION_HISTORY) {
+          this.clientPredHistory.shift();
+        }
+        this.clientConn.send({ type: 'I', d: wireTuple });
+      }
     }
 
-    // 2. Sync local petals from Host snapshot (or fallback to normal local animation before 1st snapshot)
+    // 2. Periodic latency ping (~every 2.5s)
+    this.clientPingTimer += deltaTime;
+    if (this.clientConn?.isOpen() && this.clientPingTimer >= PING_INTERVAL_SEC) {
+      this.clientPingTimer = 0;
+      this.clientConn.send({ type: 'PING', ts: Math.round(performance.now()) });
+    }
+
+    // 3. Throttled HUD HP bar refresh (~4 Hz when in a party)
+    if (this.clientParties.length > 0) {
+      this.clientHudRefreshTimer += deltaTime;
+      if (this.clientHudRefreshTimer >= UI_HUD_REFRESH_INTERVAL_SEC) {
+        this.clientHudRefreshTimer = 0;
+        this.notifyListeners();
+      }
+    }
+
+    // 4. Smoothly interpolate local petals at native 60-144 FPS around localPlayer
     const selfSnapshot = this.clientPlayers.get(this.localPlayerId);
     if (selfSnapshot && this.hasReceivedFirstSnapshot) {
       if (this.deps.localPlayer.isAlive()) {
         this.deps.localPetalSystem.syncFromHostPetals(
           selfSnapshot.petals,
           selfSnapshot.orbitAngle,
+          this.deps.localPlayer.position.x,
+          this.deps.localPlayer.position.y,
+          selfSnapshot.x,
+          selfSnapshot.y,
           camX,
           camY,
           centerX,
           centerY,
           pixelsPerWorldUnit,
+          deltaTime,
         );
       }
     } else {
@@ -1080,7 +1149,7 @@ export class MultiplayerManager {
       );
     }
 
-    // 3. Interpolate & render remote players + their petals
+    // 5. Dead-reckon & render remote players + their petals
     for (const visual of this.clientRemoteVisuals.values()) {
       visual.updateAndRender(
         camX,
@@ -1092,7 +1161,7 @@ export class MultiplayerManager {
       );
     }
 
-    // 4. Render host-authoritative enemies & loot drops
+    // 6. Render host-authoritative enemies & loot drops
     this.deps.enemySystem.syncFromHostSnapshot(
       this.clientEnemies,
       this.clientLoot,
@@ -1275,9 +1344,11 @@ export class MultiplayerManager {
       viewportHalfW: 12,
       viewportHalfH: 8,
       lastInputSeq: 0,
+      lastSentMetaVersion: -1,
     };
 
     this.hostClients.set(clientId, record);
+    this.hostMetaVersion++;
 
     // Handle seamless local party re-creation if players followed a party host here
     if (msg.partyTransfer && msg.partyTransfer.token) {
@@ -1331,11 +1402,24 @@ export class MultiplayerManager {
     msg: ClientToHostMessage,
   ): void {
     switch (msg.type) {
+      case 'I': {
+        const decoded = decodeWireInput(msg.d);
+        client.lastInput = decoded;
+        client.lastInputSeq = decoded.seq;
+        client.viewportHalfW = clamp(decoded.viewportHalfW || 12, 4, 40);
+        client.viewportHalfH = clamp(decoded.viewportHalfH || 8, 4, 40);
+        break;
+      }
+
       case 'INPUT':
         client.lastInput = msg.input;
         client.lastInputSeq = msg.input.seq;
         client.viewportHalfW = clamp(msg.input.viewportHalfW || 12, 4, 40);
         client.viewportHalfH = clamp(msg.input.viewportHalfH || 8, 4, 40);
+        break;
+
+      case 'PING':
+        client.conn.send({ type: 'PONG', ts: msg.ts });
         break;
 
       case 'LOADOUT':
@@ -1346,6 +1430,7 @@ export class MultiplayerManager {
       case 'SET_NAME':
         client.name = sanitizePlayerName(msg.name, client.name);
         client.player.setDisplayName(client.name);
+        this.hostMetaVersion++;
         this.notifyListeners();
         break;
 
@@ -1397,6 +1482,7 @@ export class MultiplayerManager {
     this.hostClients.delete(clientId);
     this.hostPendingInvites.delete(clientId);
     this.hostLeaveParty(clientId);
+    this.hostMetaVersion++;
 
     if (client.player.view.parent) {
       client.player.view.parent.removeChild(client.player.view);
@@ -1478,84 +1564,80 @@ export class MultiplayerManager {
       return;
     }
     this.hostSnapshotTick += 1;
-    const serverInfo = this.buildHostServerInfo();
     const players = this.buildAllNetPlayerStates();
-    const parties = this.buildPartiesArray();
+    let cachedMeta: WireSnapshotMeta | null = null;
+
+    const getMeta = (): WireSnapshotMeta => {
+      if (!cachedMeta) {
+        const pm: WireSnapshotMeta['pm'] = {};
+        for (let i = 0; i < players.length; i++) {
+          const p = players[i];
+          pm[p.id] = [p.name, p.maxHp, p.isHost ? 1 : 0, p.partyId];
+        }
+        cachedMeta = {
+          v: this.hostMetaVersion,
+          s: this.buildHostServerInfo(),
+          pa: this.buildPartiesArray(),
+          pm,
+        };
+      }
+      return cachedMeta;
+    };
 
     for (const client of this.hostClients.values()) {
       if (!client.conn.isOpen()) {
         continue;
       }
       const partyId = this.getHostPlayerPartyId(client.id);
-      const enemies = this.deps.enemySystem
-        .getEnemiesNearViewport(
-          client.player.position.x,
-          client.player.position.y,
-          client.viewportHalfW,
-          client.viewportHalfH,
-        )
-        .map((e) => ({
-          ...e,
-          x: r2(e.x),
-          y: r2(e.y),
-          facingAngle: r2(e.facingAngle),
-          hp: r2(e.hp),
-          hitFlash: r2(e.hitFlash),
-        }));
-      const loot = this.deps.enemySystem
-        .getVisibleLootForPlayer(client.id, partyId)
-        .map((l) => ({
-          ...l,
-          x: r2(l.x),
-          y: r2(l.y),
-          age: r2(l.age),
-        }));
+      const enemies = this.deps.enemySystem.getEnemiesNearViewport(
+        client.player.position.x,
+        client.player.position.y,
+        client.viewportHalfW,
+        client.viewportHalfH,
+      );
+      const loot = this.deps.enemySystem.getVisibleLootForPlayer(
+        client.id,
+        partyId,
+      );
 
-      client.conn.send({
-        type: 'SNAPSHOT',
+      const needsMeta = client.lastSentMetaVersion !== this.hostMetaVersion;
+      const wire = encodeWireSnapshot({
         tick: this.hostSnapshotTick,
-        serverInfo,
+        yourInputSeq: client.lastInputSeq,
         players,
         enemies,
         loot,
-        parties,
-        yourInputSeq: client.lastInputSeq,
+        meta: needsMeta ? getMeta() : undefined,
       });
+
+      if (needsMeta) {
+        client.lastSentMetaVersion = this.hostMetaVersion;
+      }
+
+      client.conn.send({ type: 'S', d: wire });
     }
   }
 
   private buildAllNetPlayerStates(): NetPlayerState[] {
-    const compactPetals = (
-      petals: ReturnType<PetalSystem['getPetalNetStates']>,
-    ) =>
-      petals.map((p) => ({
-        ...p,
-        cooldownRemaining: r2(p.cooldownRemaining),
-        spawnProgress: r2(p.spawnProgress),
-        worldX: r2(p.worldX),
-        worldY: r2(p.worldY),
-        facingAngle: r2(p.facingAngle),
-      }));
-
     const out: NetPlayerState[] = [
       {
         id: this.localPlayerId,
         name: this.playerName,
-        x: r2(this.deps.localPlayer.position.x),
-        y: r2(this.deps.localPlayer.position.y),
-        vx: r2(this.deps.localPlayer.velocity.x),
-        vy: r2(this.deps.localPlayer.velocity.y),
-        lookX: r2(this.deps.localPlayer.getLookOffset().x),
-        lookY: r2(this.deps.localPlayer.getLookOffset().y),
-        hp: r2(this.deps.localPlayer.getHp()),
+        x: this.deps.localPlayer.position.x,
+        y: this.deps.localPlayer.position.y,
+        vx: this.deps.localPlayer.velocity.x,
+        vy: this.deps.localPlayer.velocity.y,
+        lookX: this.deps.localPlayer.getLookOffset().x,
+        lookY: this.deps.localPlayer.getLookOffset().y,
+        hp: this.deps.localPlayer.getHp(),
         maxHp: this.deps.localPlayer.maxHp,
         alive: this.deps.localPlayer.isAlive(),
         defeatedVisual: this.deps.localPlayer.isDefeatedVisual(),
-        hitFlash: r2(this.deps.localPlayer.getHitFlashTimer()),
+        hitFlash: this.deps.localPlayer.getHitFlashTimer(),
         partyId: this.getHostPlayerPartyId(this.localPlayerId),
         isHost: true,
-        orbitAngle: r2(this.deps.localPetalSystem.getOrbitAngle()),
-        petals: compactPetals(this.deps.localPetalSystem.getPetalNetStates()),
+        orbitAngle: this.deps.localPetalSystem.getOrbitAngle(),
+        petals: this.deps.localPetalSystem.getPetalNetStates(),
       },
     ];
 
@@ -1563,21 +1645,21 @@ export class MultiplayerManager {
       out.push({
         id: c.id,
         name: c.name,
-        x: r2(c.player.position.x),
-        y: r2(c.player.position.y),
-        vx: r2(c.player.velocity.x),
-        vy: r2(c.player.velocity.y),
-        lookX: r2(c.player.getLookOffset().x),
-        lookY: r2(c.player.getLookOffset().y),
-        hp: r2(c.player.getHp()),
+        x: c.player.position.x,
+        y: c.player.position.y,
+        vx: c.player.velocity.x,
+        vy: c.player.velocity.y,
+        lookX: c.player.getLookOffset().x,
+        lookY: c.player.getLookOffset().y,
+        hp: c.player.getHp(),
         maxHp: c.player.maxHp,
         alive: c.player.isAlive(),
         defeatedVisual: c.player.isDefeatedVisual(),
-        hitFlash: r2(c.player.getHitFlashTimer()),
+        hitFlash: c.player.getHitFlashTimer(),
         partyId: this.getHostPlayerPartyId(c.id),
         isHost: false,
-        orbitAngle: r2(c.petalSystem.getOrbitAngle()),
-        petals: compactPetals(c.petalSystem.getPetalNetStates()),
+        orbitAngle: c.petalSystem.getOrbitAngle(),
+        petals: c.petalSystem.getPetalNetStates(),
       });
     }
 
@@ -1673,6 +1755,7 @@ export class MultiplayerManager {
       memberIds: [playerId],
     };
     this.hostParties.set(id, party);
+    this.hostMetaVersion++;
     this.sendToastToHostPlayerOrClient(playerId, 'Party created!', 'success');
     this.updateLocalPartyVisuals();
     this.notifyListeners();
@@ -1773,6 +1856,7 @@ export class MultiplayerManager {
     if (!party.memberIds.includes(playerId)) {
       party.memberIds.push(playerId);
     }
+    this.hostMetaVersion++;
 
     for (const memberId of party.memberIds) {
       this.sendToastToHostPlayerOrClient(
@@ -1818,6 +1902,7 @@ export class MultiplayerManager {
       }
     }
 
+    this.hostMetaVersion++;
     this.updateLocalPartyVisuals();
     this.notifyListeners();
   }
@@ -1839,6 +1924,7 @@ export class MultiplayerManager {
       ...party,
       memberIds: nextMembers,
     });
+    this.hostMetaVersion++;
 
     this.sendToastToHostPlayerOrClient(
       targetPlayerId,
@@ -1903,6 +1989,19 @@ export class MultiplayerManager {
     this.clientParties = welcome.parties;
     this.clientEnemies = [];
     this.clientLoot = [];
+    this.clientPlayerMeta.clear();
+    for (const p of welcome.players) {
+      this.clientPlayerMeta.set(p.id, {
+        name: p.name,
+        maxHp: p.maxHp,
+        isHost: p.isHost,
+        partyId: p.partyId,
+      });
+    }
+    this.clientPredHistory.length = 0;
+    this.lastSentInputTuple = null;
+    this.clientPingMs = null;
+    this.clientPingTimer = PING_INTERVAL_SEC; // measure ping right away
     this.incomingInvites = [];
     this.hasReceivedFirstSnapshot = false;
     this.statusMessage = `Connected to "${welcome.serverInfo.serverName}" (${welcome.serverInfo.joinCode})`;
@@ -1942,27 +2041,49 @@ export class MultiplayerManager {
 
   private handleClientMessage(msg: HostToClientMessage): void {
     switch (msg.type) {
+      case 'S': {
+        this.hasReceivedFirstSnapshot = true;
+        const metaUpdated = Boolean(msg.d.m);
+        if (msg.d.m) {
+          this.clientServerInfo = msg.d.m.s;
+          this.clientParties = msg.d.m.pa;
+        }
+        const decoded = decodeWireSnapshot(msg.d, this.clientPlayerMeta);
+        this.clientEnemies = decoded.enemies;
+        this.clientLoot = decoded.loot;
+
+        this.applyClientPlayersState(decoded.players, decoded.yourInputSeq);
+        if (metaUpdated) {
+          this.updateLocalPartyVisuals();
+          this.notifyListeners();
+        }
+        break;
+      }
+
       case 'SNAPSHOT': {
         this.hasReceivedFirstSnapshot = true;
         const prevPlayersCount = this.clientPlayers.size;
-        const prevPartiesJson = JSON.stringify(this.clientParties);
-
         this.clientServerInfo = msg.serverInfo;
         this.clientParties = msg.parties;
         this.clientEnemies = msg.enemies;
         this.clientLoot = msg.loot;
 
-        this.applyClientPlayersState(msg.players);
+        this.applyClientPlayersState(msg.players, msg.yourInputSeq);
         this.updateLocalPartyVisuals();
 
-        // Notify UI listeners when roster/party state changes (or keep party HP bars fresh)
-        if (
-          this.clientPlayers.size !== prevPlayersCount ||
-          JSON.stringify(this.clientParties) !== prevPartiesJson ||
-          msg.tick % 6 === 0
-        ) {
+        if (this.clientPlayers.size !== prevPlayersCount || msg.tick % 6 === 0) {
           this.notifyListeners();
         }
+        break;
+      }
+
+      case 'PONG': {
+        const rtt = Math.max(0, Math.round(performance.now() - msg.ts));
+        this.clientPingMs =
+          this.clientPingMs === null
+            ? rtt
+            : Math.round(this.clientPingMs * 0.6 + rtt * 0.4);
+        this.notifyListeners();
         break;
       }
 
@@ -2036,7 +2157,10 @@ export class MultiplayerManager {
     }
   }
 
-  private applyClientPlayersState(players: readonly NetPlayerState[]): void {
+  private applyClientPlayersState(
+    players: readonly NetPlayerState[],
+    ackedInputSeq = 0,
+  ): void {
     const nextMap = new Map<string, NetPlayerState>();
     const seenRemoteIds = new Set<string>();
     const localParty =
@@ -2048,15 +2172,42 @@ export class MultiplayerManager {
       nextMap.set(p.id, p);
 
       if (p.id === this.localPlayerId) {
-        // Reconcile local player with host-authoritative state
+        // Reconcile local player against predicted position at `ackedInputSeq` to prevent rubber-banding
         const lp = this.deps.localPlayer;
-        const dx = p.x - lp.position.x;
-        const dy = p.y - lp.position.y;
-        const distSq = dx * dx + dy * dy;
-        if (distSq > 6.25 || !p.alive) {
+        let refX = lp.position.x;
+        let refY = lp.position.y;
+        if (ackedInputSeq > 0 && this.clientPredHistory.length > 0) {
+          while (
+            this.clientPredHistory.length > 0 &&
+            this.clientPredHistory[0].seq < ackedInputSeq
+          ) {
+            this.clientPredHistory.shift();
+          }
+          if (
+            this.clientPredHistory.length > 0 &&
+            this.clientPredHistory[0].seq === ackedInputSeq
+          ) {
+            const matched = this.clientPredHistory.shift()!;
+            refX = matched.x;
+            refY = matched.y;
+          }
+        }
+
+        const errX = p.x - refX;
+        const errY = p.y - refY;
+        const errSq = errX * errX + errY * errY;
+
+        if (!p.alive || errSq > 9) {
           lp.setPosition(p.x, p.y);
-        } else if (distSq > 0.0025) {
-          lp.setPosition(lp.position.x + dx * 0.28, lp.position.y + dy * 0.28);
+          this.clientPredHistory.length = 0;
+        } else if (errSq > 0.0025) {
+          const corrX = errX * 0.25;
+          const corrY = errY * 0.25;
+          lp.setPosition(lp.position.x + corrX, lp.position.y + corrY);
+          for (let h = 0; h < this.clientPredHistory.length; h++) {
+            this.clientPredHistory[h].x += corrX;
+            this.clientPredHistory[h].y += corrY;
+          }
         }
 
         const wasDead = !lp.isAlive();
@@ -2292,6 +2443,10 @@ export class MultiplayerManager {
     }
     this.clientRemoteVisuals.clear();
     this.clientPlayers.clear();
+    this.clientPlayerMeta.clear();
+    this.clientPredHistory.length = 0;
+    this.lastSentInputTuple = null;
+    this.clientPingMs = null;
     this.clientParties = [];
     this.clientEnemies = [];
     this.clientLoot = [];
@@ -2355,6 +2510,22 @@ export class MultiplayerManager {
       listener();
     }
   }
+}
+
+function areWireInputsEqual(
+  a: WireInputTuple | null,
+  b: WireInputTuple,
+): boolean {
+  if (!a) {
+    return false;
+  }
+  // Compare every field except index 0 (seq)
+  for (let i = 1; i < b.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function delayMs(ms: number): Promise<void> {

@@ -707,8 +707,22 @@ export class MultiplayerUI {
     }
     this.statusHud.hidden = false;
     const roleTag = snap.mode === 'host' ? 'HOST' : 'ONLINE';
+    const connLabel =
+      snap.connectionKind === 'peerjs'
+        ? 'P2P'
+        : snap.connectionKind === 'relay'
+          ? 'Relay'
+          : snap.connectionKind === 'local'
+            ? 'Local'
+            : null;
+    const pingPart =
+      snap.mode === 'client' && snap.pingMs !== null
+        ? ` • ${snap.pingMs}ms${connLabel ? ` (${connLabel})` : ''}`
+        : snap.mode === 'client' && connLabel
+          ? ` • ${connLabel}`
+          : '';
     this.statusHudTitle.textContent = snap.serverInfo.serverName;
-    this.statusHudMeta.textContent = `${roleTag} • ${snap.serverInfo.playerCount}/${snap.serverInfo.playerLimit}`;
+    this.statusHudMeta.textContent = `${roleTag} • ${snap.serverInfo.playerCount}/${snap.serverInfo.playerLimit}${pingPart}`;
     if (!this.statusHudCopyBtn.dataset.copied) {
       this.statusHudCopyBtn.textContent = snap.serverInfo.joinCode;
     }

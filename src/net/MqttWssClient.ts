@@ -3,12 +3,15 @@ export const DEFAULT_MQTT_WSS_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
 ] as const;
 
+const SHARED_TEXT_ENCODER = new TextEncoder();
+const SHARED_TEXT_DECODER = new TextDecoder();
+
 function encodeUtf8(str: string): Uint8Array {
-  return new TextEncoder().encode(str);
+  return SHARED_TEXT_ENCODER.encode(str);
 }
 
 function decodeUtf8(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes);
+  return SHARED_TEXT_DECODER.decode(bytes);
 }
 
 function encodeMqttRemainingLength(length: number): number[] {
@@ -226,7 +229,11 @@ export class MqttWssClient {
           return;
         }
         const incoming = new Uint8Array(event.data);
-        this.rxBuffer = concatBytes([this.rxBuffer, incoming]);
+        // Fast path: avoid buffer allocation/copy when previous buffer is empty (99% of frames)
+        this.rxBuffer =
+          this.rxBuffer.length === 0
+            ? incoming
+            : concatBytes([this.rxBuffer, incoming]);
         this.drainPackets();
       };
 

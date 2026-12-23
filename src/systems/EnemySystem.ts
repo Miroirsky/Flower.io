@@ -74,6 +74,8 @@ export class EnemySystem {
   private readonly contactCooldowns = new Map<string, number>();
   private readonly clientEnemiesById = new Map<number, Enemy>();
   private readonly clientLootById = new Map<number, LootDrop>();
+  private readonly reusableSeenEnemyIds = new Set<number>();
+  private readonly reusableSeenLootIds = new Set<number>();
   private activeHooks: MultiplayerEnemyHooks | null = null;
   private nextEnemyId = 1;
   private nextLootId = 1;
@@ -371,7 +373,8 @@ export class EnemySystem {
     const centerY = viewportHeight * 0.5;
 
     // 1. Enemies
-    const seenEnemyIds = new Set<number>();
+    const seenEnemyIds = this.reusableSeenEnemyIds;
+    seenEnemyIds.clear();
     for (let i = 0; i < netEnemies.length; i++) {
       const state = netEnemies[i];
       if (!ENEMY_DEFINITIONS[state.typeId]) {
@@ -409,7 +412,8 @@ export class EnemySystem {
     }
 
     // 2. Loot drops (already filtered by Host for this client / party)
-    const seenLootIds = new Set<number>();
+    const seenLootIds = this.reusableSeenLootIds;
+    seenLootIds.clear();
     for (let i = 0; i < netLoot.length; i++) {
       const state = netLoot[i];
       seenLootIds.add(state.id);

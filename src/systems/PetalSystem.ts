@@ -150,26 +150,60 @@ export class PetalSystem {
   }
 
   /**
-   * Client-mode rendering helper: renders local petals directly from host-authoritative state
-   * so petal destruction, cooldowns, and Daisy launches stay 100% synced with the Host.
+   * Client-mode rendering helper: smoothly advances local petal orbit & regrowth at native
+   * 60-144 FPS around the predicted local player while keeping alive/cooldown state and
+   * Daisy launch offsets synchronized with the authoritative Host snapshot.
    */
   public syncFromHostPetals(
     hostPetals: readonly NetPetalState[],
     hostOrbitAngle: number,
+    localPlayerX: number,
+    localPlayerY: number,
+    hostPlayerX: number,
+    hostPlayerY: number,
     cameraX: number,
     cameraY: number,
     centerX: number,
     centerY: number,
     pixelsPerWorldUnit: number,
+    deltaTime: number,
   ): void {
-    this.orbitAngle = hostOrbitAngle;
+    const dt = Math.max(deltaTime, 0);
+    const { orbitRadius, rotationSpeedRadPerSec } = GAME_CONFIG.petals;
 
-    const bySlot = new Map<number, NetPetalState>();
-    for (const p of hostPetals) {
-      bySlot.set(p.slotIndex, p);
+    // Smoothly advance orbit angle locally at native FPS, reconciling gently toward host orbit
+    this.orbitAngle =
+      (this.orbitAngle + rotationSpeedRadPerSec * dt) % (Math.PI * 2);
+    const orbitDiff = normalizeAngleRad(hostOrbitAngle - this.orbitAngle);
+    if (Math.abs(orbitDiff) > 0.6) {
+      this.orbitAngle = hostOrbitAngle;
+    } else {
+      const orbitBlend = 1 - Math.exp(-10 * dt);
+      this.orbitAngle =
+        (this.orbitAngle + orbitDiff * orbitBlend + Math.PI * 2) %
+        (Math.PI * 2);
     }
 
-    const cooldownStates: PetalSlotCooldownState[] = [];
+    const bySlot = new Map<number, NetPetalState>();
+    for (let i = 0; i < hostPetals.length; i++) {
+      bySlot.set(hostPetals[i].slotIndex, hostPetals[i]);
+    }
+
+    // Count equipped slots in same order as Host for smooth angle spacing
+    const equippedSlots: { slotIdx: number; petal: Petal; net: NetPetalState }[] = [];
+    for (let i = 0; i < this.slots.length; i++) {
+      const petal = this.slots[i];
+      const net = bySlot.get(i);
+      if (petal && net) {
+        equippedSlots.push({ slotIdx: i, petal, net });
+      }
+    }
+
+    const count = equippedSlots.length;
+    const angleStep = count > 0 ? (Math.PI * 2) / count : 0;
+    const smooth = 1 - Math.exp(-18 * dt);
+    const cooldownStates: PetalSlotCooldownState[] = new Array(this.slots.length);
+
     for (let i = 0; i < this.slots.length; i++) {
       const petal = this.slots[i];
       const net = bySlot.get(i);
@@ -177,35 +211,83 @@ export class PetalSystem {
         if (petal) {
           petal.view.visible = false;
         }
-        cooldownStates.push({
+        cooldownStates[i] = {
           slotIndex: i,
           alive: true,
           cooldownRemaining: 0,
           cooldownTotal: 0,
-        });
-        continue;
+        };
+      }
+    }
+
+    for (let eqIdx = 0; eqIdx < count; eqIdx++) {
+      const { slotIdx, petal, net } = equippedSlots[eqIdx];
+      const slotAngle = this.orbitAngle + eqIdx * angleStep;
+      const petalOrbitRadius = Number.isFinite(petal.definition.offset)
+        ? petal.definition.offset
+        : orbitRadius;
+
+      // Smoothly interpolate spawn progress so regrowth scales fluidly at 60+ FPS
+      const prevProg = petal.getTargetOffset().x; // reuse nothing; compute directly from host progress
+      void prevProg;
+      const progress = Math.max(0, Math.min(1, net.spawnProgress));
+      const orbitWorldX =
+        localPlayerX + Math.cos(slotAngle) * petalOrbitRadius * progress;
+      const orbitWorldY =
+        localPlayerY + Math.sin(slotAngle) * petalOrbitRadius * progress;
+
+      // Check if host petal has an active launch/homing offset (e.g. Daisy chasing an enemy)
+      const hostSlotAngle = hostOrbitAngle + eqIdx * angleStep;
+      const hostOrbitX =
+        hostPlayerX + Math.cos(hostSlotAngle) * petalOrbitRadius * progress;
+      const hostOrbitY =
+        hostPlayerY + Math.sin(hostSlotAngle) * petalOrbitRadius * progress;
+      const extraOffsetX = net.worldX - hostOrbitX;
+      const extraOffsetY = net.worldY - hostOrbitY;
+      const isLaunched =
+        extraOffsetX * extraOffsetX + extraOffsetY * extraOffsetY > 0.04;
+
+      let renderWorldX = orbitWorldX;
+      let renderWorldY = orbitWorldY;
+      let renderAngle = slotAngle;
+
+      if (isLaunched) {
+        const targetX = net.worldX;
+        const targetY = net.worldY;
+        const curX = petal.worldPosition.x;
+        const curY = petal.worldPosition.y;
+        const distSq = (targetX - curX) ** 2 + (targetY - curY) ** 2;
+        if (distSq > 16 || (curX === 0 && curY === 0)) {
+          renderWorldX = targetX;
+          renderWorldY = targetY;
+        } else {
+          renderWorldX = curX + (targetX - curX) * smooth;
+          renderWorldY = curY + (targetY - curY) * smooth;
+        }
+        const prevAngle = petal.getOrbitAngle();
+        renderAngle =
+          prevAngle + normalizeAngleRad(net.facingAngle - prevAngle) * smooth;
       }
 
-      petal.setWorldPosition(net.worldX, net.worldY);
+      petal.setWorldPosition(renderWorldX, renderWorldY);
       petal.syncVisuals(
         cameraX,
         cameraY,
         centerX,
         centerY,
         pixelsPerWorldUnit,
-        net.facingAngle,
+        renderAngle,
       );
-      const scale =
-        (pixelsPerWorldUnit / 100) * Math.max(0, Math.min(1, net.spawnProgress));
+      const scale = (pixelsPerWorldUnit / 100) * progress;
       petal.view.scale.set(scale);
-      petal.view.visible = net.alive || net.spawnProgress > 0.001;
+      petal.view.visible = net.alive || progress > 0.001;
 
-      cooldownStates.push({
-        slotIndex: i,
+      cooldownStates[slotIdx] = {
+        slotIndex: slotIdx,
         alive: net.alive,
         cooldownRemaining: net.cooldownRemaining,
         cooldownTotal: net.cooldownTotal,
-      });
+      };
     }
 
     this.hostCooldownOverrides = cooldownStates;

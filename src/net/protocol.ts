@@ -168,6 +168,100 @@ export interface PartyFollowTransferPayload {
   readonly transferToken: string;
 }
 
+export type WireInputTuple = readonly [
+  seq: number,
+  cursorX100: number,
+  cursorY100: number,
+  keyX100: number,
+  keyY100: number,
+  flags: number,
+  speed100: number,
+  vhW10: number,
+  vhH10: number,
+];
+
+export type WirePetalTuple = readonly [
+  slotIdx: number,
+  petalIdx: number,
+  rarityIdx: number,
+  aliveFlag: 0 | 1,
+  cdRem100: number,
+  spawnProg1000: number,
+  worldX100: number,
+  worldY100: number,
+  facing100: number,
+];
+
+export type WirePlayerTuple = readonly [
+  id: string,
+  x100: number,
+  y100: number,
+  vx100: number,
+  vy100: number,
+  lx100: number,
+  ly100: number,
+  hp10: number,
+  flags: number,
+  hitFlash100: number,
+  orbit100: number,
+  petals: WirePetalTuple[],
+];
+
+export type WireEnemyTuple =
+  | readonly [
+      id: number,
+      typeIdx: number,
+      x100: number,
+      y100: number,
+      angle100: number,
+      hp10: number,
+      rad100: number,
+    ]
+  | readonly [
+      id: number,
+      typeIdx: number,
+      x100: number,
+      y100: number,
+      angle100: number,
+      hp10: number,
+      rad100: number,
+      isSegFlag: 0 | 1,
+      chainIdOr0: number,
+      hitFlash100: number,
+    ];
+
+export type WireLootTuple = readonly [
+  id: number,
+  petalIdx: number,
+  rarityIdx: number,
+  x100: number,
+  y100: number,
+  age10: number,
+  isPartyFlag: 0 | 1,
+];
+
+export interface WireSnapshotMeta {
+  readonly v: number;
+  readonly s: ServerInfoSnapshot;
+  readonly pa: PartyInfo[];
+  readonly pm: Record<
+    string,
+    readonly [name: string, maxHp: number, isHost: 0 | 1, partyId: string | null]
+  >;
+}
+
+export interface WireSnapshotPayload {
+  readonly t: number;
+  readonly q: number;
+  readonly et: EnemyTypeId[];
+  readonly pt: PetalTypeId[];
+  readonly rt: Rarity[];
+  readonly p: WirePlayerTuple[];
+  readonly e: WireEnemyTuple[];
+  readonly l: WireLootTuple[];
+  readonly m?: WireSnapshotMeta;
+}
+
 export type ClientToHostMessage =
   | {
       readonly type: 'HELLO';
@@ -184,6 +278,14 @@ export type ClientToHostMessage =
   | {
       readonly type: 'INPUT';
       readonly input: ClientInputState;
+    }
+  | {
+      readonly type: 'I';
+      readonly d: WireInputTuple;
+    }
+  | {
+      readonly type: 'PING';
+      readonly ts: number;
     }
   | {
       readonly type: 'LOADOUT';
@@ -244,6 +346,14 @@ export type HostToClientMessage =
       readonly loot: NetLootState[];
       readonly parties: PartyInfo[];
       readonly yourInputSeq: number;
+    }
+  | {
+      readonly type: 'S';
+      readonly d: WireSnapshotPayload;
+    }
+  | {
+      readonly type: 'PONG';
+      readonly ts: number;
     }
   | {
       readonly type: 'LOOT_GRANT';
