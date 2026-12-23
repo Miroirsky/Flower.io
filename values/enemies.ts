@@ -179,4 +179,87 @@ export const ENEMIES = {
       },
     ],
   },
+  caterpillar: {
+    name: 'Caterpillar',
+    rarity: 'uncommon',
+    maxHp: 20,
+    radius: 0.48,
+    bodyColor: '#5ec94d',
+    outlineColor: '#3f9132',
+    outlineWidth: 0.12,
+    mandibleColor: '#1e1e1e',
+    segments: {
+      count: 10,
+      offset: 0.62,
+      size: 0.46,
+      eyeSize: 0.09,
+    },
+    wanderSpeedMin: 0.65,
+    wanderSpeedMax: 1.15,
+    wanderDurationMin: 2,
+    wanderDurationMax: 4.5,
+    idleDurationMin: 0.6,
+    idleDurationMax: 1.6,
+    lootTables: [
+      {
+        chance: 0.75,
+        rewards: [
+          { petalId: 'daisy', rarity: 'common', quantity: 2 },
+          { petalId: 'rose', rarity: 'common', quantity: 1 },
+          { petalId: 'sunflower', rarity: 'common', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.3,
+        rewards: [
+          { petalId: 'daisy', rarity: 'uncommon', quantity: 1 },
+          { petalId: 'rose', rarity: 'uncommon', quantity: 1 },
+          { petalId: 'sunflower', rarity: 'uncommon', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.08,
+        rewards: [
+          { petalId: 'daisy', rarity: 'rare', quantity: 1 },
+          { petalId: 'rose', rarity: 'rare', quantity: 1 },
+          { petalId: 'sunflower', rarity: 'rare', quantity: 1 },
+        ],
+      },
+    ],
+  },
+  caterpillar_segment: {
+    name: 'Caterpillar Segment',
+    rarity: 'uncommon',
+    maxHp: 7,
+    radius: 0.46,
+    bodyColor: '#5ec94d',
+    outlineColor: '#3f9132',
+    outlineWidth: 0.12,
+    mandibleColor: '#1e1e1e',
+    isSegmentBody: true,
+    wanderSpeedMin: 0,
+    wanderSpeedMax: 0,
+    wanderDurationMin: 1,
+    wanderDurationMax: 2,
+    idleDurationMin: 1,
+    idleDurationMax: 2,
+    lootTables: [
+      {
+        chance: 0.35,
+        rewards: [
+          { petalId: 'daisy', rarity: 'basic', quantity: 1 },
+          { petalId: 'rose', rarity: 'basic', quantity: 1 },
+          { petalId: 'sunflower', rarity: 'basic', quantity: 1 },
+        ],
+      },
+      {
+        chance: 0.1,
+        rewards: [
+          { petalId: 'daisy', rarity: 'common', quantity: 1 },
+          { petalId: 'rose', rarity: 'common', quantity: 1 },
+          { petalId: 'sunflower', rarity: 'common', quantity: 1 },
+        ],
+      },
+    ],
+  },
 } as const;

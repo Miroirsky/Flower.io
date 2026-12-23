@@ -41,6 +41,7 @@ export class LivePreviewCanvas {
 
   private disposables: SceneDisposable[] = [];
   private activeEnemy: Enemy | null = null;
+  private activePreviewSegments: Enemy[] = [];
   private activePlayer: Player | null = null;
   private activePetal: Petal | null = null;
   private activeDrops: LootDrop[] = [];
@@ -135,6 +136,7 @@ export class LivePreviewCanvas {
     }
     this.disposables = [];
     this.activeEnemy = null;
+    this.activePreviewSegments = [];
     this.activePlayer = null;
     this.activePetal = null;
     this.activeDrops = [];
@@ -159,12 +161,41 @@ export class LivePreviewCanvas {
       const enemy = new Enemy(1, scene.enemyId, 0, 0);
       this.activeEnemy = enemy;
       this.disposables.push(enemy);
-      this.sceneRoot.addChild(enemy.view);
 
-      // Fit enemy + HP bar comfortably inside the preview box
-      const fitHeightWorld = def.radius * 2 + 1.9;
-      this.activePpu = Math.max(22, Math.min(68, (this.height * 0.82) / fitHeightWorld));
-      enemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
+      if (def.segments) {
+        const segTypeId = ENEMY_DEFINITIONS['caterpillar_segment']
+          ? 'caterpillar_segment'
+          : scene.enemyId;
+        const segments: Enemy[] = [];
+        for (let i = 0; i < def.segments.count; i++) {
+          const seg = new Enemy(100 + i, segTypeId, 0, 0);
+          seg.isChainSegment = true;
+          seg.radius = def.segments.size;
+          seg.chainOffset = def.segments.offset;
+          segments.push(seg);
+          this.disposables.push(seg);
+        }
+        // Add tail-to-head so head overlaps segment 0 cleanly
+        for (let i = segments.length - 1; i >= 0; i--) {
+          this.sceneRoot.addChild(segments[i].view);
+        }
+        this.sceneRoot.addChild(enemy.view);
+        this.activePreviewSegments = segments;
+
+        const totalLengthWorld =
+          def.radius + def.segments.count * def.segments.offset + def.segments.size + 1.0;
+        const fitWidthPpu = (this.width * 0.86) / Math.max(2, totalLengthWorld);
+        const fitHeightPpu =
+          (this.height * 0.78) / (Math.max(def.radius, def.segments.size) * 2 + 1.9);
+        this.activePpu = Math.max(14, Math.min(48, fitWidthPpu, fitHeightPpu));
+        this.syncPreviewCaterpillar(cx, cy);
+      } else {
+        this.sceneRoot.addChild(enemy.view);
+        // Fit enemy + HP bar comfortably inside the preview box
+        const fitHeightWorld = def.radius * 2 + 1.9;
+        this.activePpu = Math.max(22, Math.min(68, (this.height * 0.82) / fitHeightWorld));
+        enemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
+      }
       return;
     }
 
@@ -284,9 +315,16 @@ export class LivePreviewCanvas {
     const cy = this.height * 0.5;
 
     if (this.currentScene.kind === 'enemy' && this.activeEnemy) {
-      // Gently turn enemy in place so full silhouette is visible
-      this.activeEnemy.view.children[0].rotation = Math.sin(this.elapsed * 0.9) * 0.65 - 0.55;
-      this.activeEnemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
+      if (this.activeEnemy.definition.segments && this.activePreviewSegments.length > 0) {
+        this.syncPreviewCaterpillar(cx, cy);
+      } else {
+        // Gently turn enemy in place so full silhouette is visible
+        if (this.activeEnemy.view.children[0]) {
+          this.activeEnemy.view.children[0].rotation =
+            Math.sin(this.elapsed * 0.9) * 0.65 - 0.55;
+        }
+        this.activeEnemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
+      }
       return;
     }
 
@@ -322,18 +360,49 @@ export class LivePreviewCanvas {
     }
 
     if (this.currentScene.kind === 'drops' && this.activeEnemy) {
-      this.activeEnemy.view.children[0].rotation =
-        Math.sin(this.elapsed * 0.85) * 0.55 - 0.4;
+      if (this.activeEnemy.view.children[0]) {
+        this.activeEnemy.view.children[0].rotation =
+          Math.sin(this.elapsed * 0.85) * 0.55 - 0.4;
+      }
       this.activeEnemy.syncVisuals(0, 0.28, cx, cy, this.activePpu);
       return;
     }
 
     if (this.currentScene.kind === 'spawning') {
       this.spawnPreviewEnemies.forEach((item, idx) => {
-        item.enemy.view.children[0].rotation =
-          Math.sin(this.elapsed * 0.9 + idx * 1.1) * 0.6 - 0.4;
+        if (item.enemy.view.children[0]) {
+          item.enemy.view.children[0].rotation =
+            Math.sin(this.elapsed * 0.9 + idx * 1.1) * 0.6 - 0.4;
+        }
         item.enemy.syncVisuals(0, 0.25, item.screenX, item.screenY, this.activePpu);
       });
     }
   };
+
+  private syncPreviewCaterpillar(cx: number, cy: number): void {
+    const head = this.activeEnemy;
+    const spec = head?.definition.segments;
+    if (!head || !spec) {
+      return;
+    }
+
+    const headOffsetX = spec.count * spec.offset * 0.42;
+    head.position.x = 0;
+    head.position.y = 0;
+    head.setFacingAngle(Math.sin(this.elapsed * 1.4) * 0.25);
+    head.syncVisuals(-headOffsetX, 0.25, cx, cy, this.activePpu);
+
+    let prevX = 0;
+    let prevY = 0;
+    for (let i = 0; i < this.activePreviewSegments.length; i++) {
+      const seg = this.activePreviewSegments[i];
+      const bend = Math.sin(this.elapsed * 2.2 - i * 0.55) * 0.28;
+      const angle = Math.PI + bend;
+      prevX += Math.cos(angle) * spec.offset;
+      prevY += Math.sin(angle) * spec.offset;
+      seg.position.x = prevX;
+      seg.position.y = prevY;
+      seg.syncVisuals(-headOffsetX, 0.25, cx, cy, this.activePpu);
+    }
+  }
 }

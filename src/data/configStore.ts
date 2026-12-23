@@ -151,8 +151,10 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
 
   const enemies: Record<string, EditableEnemyConfig> = {};
   for (const [id, raw] of Object.entries(ENEMIES)) {
-    const rawWithAbdomen = raw as typeof raw & {
+    const rawExtended = raw as typeof raw & {
       abdomen?: { offsetFactor: number; radiusFactor: number };
+      segments?: { count: number; offset: number; size: number; eyeSize: number };
+      isSegmentBody?: boolean;
     };
     enemies[id] = {
       name: raw.name,
@@ -163,14 +165,25 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
       outlineColor: raw.outlineColor,
       outlineWidth: raw.outlineWidth,
       mandibleColor: raw.mandibleColor,
-      ...(rawWithAbdomen.abdomen
+      ...(rawExtended.abdomen
         ? {
             abdomen: {
-              offsetFactor: rawWithAbdomen.abdomen.offsetFactor,
-              radiusFactor: rawWithAbdomen.abdomen.radiusFactor,
+              offsetFactor: rawExtended.abdomen.offsetFactor,
+              radiusFactor: rawExtended.abdomen.radiusFactor,
             },
           }
         : {}),
+      ...(rawExtended.segments
+        ? {
+            segments: {
+              count: rawExtended.segments.count,
+              offset: rawExtended.segments.offset,
+              size: rawExtended.segments.size,
+              eyeSize: rawExtended.segments.eyeSize,
+            },
+          }
+        : {}),
+      ...(rawExtended.isSegmentBody ? { isSegmentBody: true } : {}),
       wanderSpeedMin: raw.wanderSpeedMin,
       wanderSpeedMax: raw.wanderSpeedMax,
       wanderDurationMin: raw.wanderDurationMin,
@@ -474,6 +487,16 @@ export function sanitizeConfigSnapshot(
           }
         : undefined;
 
+      const rawSegments = isPlainObject(entry.segments) ? entry.segments : null;
+      const segments = rawSegments
+        ? {
+            count: Math.round(toFiniteNumber(rawSegments.count, 10, 1, 40)),
+            offset: toFiniteNumber(rawSegments.offset, 0.62, 0.05, 5),
+            size: toFiniteNumber(rawSegments.size, 0.46, 0.05, 4),
+            eyeSize: toFiniteNumber(rawSegments.eyeSize, 0.09, 0.01, 1),
+          }
+        : undefined;
+
       const lootTables: EditableLootRewardTable[] = [];
       if (Array.isArray(entry.lootTables)) {
         for (const rawTable of entry.lootTables) {
@@ -556,6 +579,11 @@ export function sanitizeConfigSnapshot(
         toFiniteNumber(entry.idleDurationMax, def.idleDurationMax, 0, 30),
       );
 
+      const isSegmentBody =
+        typeof entry.isSegmentBody === 'boolean'
+          ? entry.isSegmentBody
+          : Boolean(def.isSegmentBody);
+
       enemies[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
         rarity: rawRarity,
@@ -566,6 +594,8 @@ export function sanitizeConfigSnapshot(
         outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.01, 1.5),
         mandibleColor: toColorHex(entry.mandibleColor, def.mandibleColor),
         ...(abdomen ? { abdomen } : {}),
+        ...(segments ? { segments } : {}),
+        ...(isSegmentBody ? { isSegmentBody: true } : {}),
         wanderSpeedMin,
         wanderSpeedMax,
         wanderDurationMin,

@@ -33,6 +33,8 @@ const VIEW_ATTACH_MARGIN_WORLD = 4;
 const VIEW_DETACH_MARGIN_WORLD = 8;
 /** Minimum seconds between repeated contact damage hits from the same enemy. */
 const CONTACT_DAMAGE_COOLDOWN = 0.25;
+/** Delay (seconds) between consecutive disconnected chain segments dying in a cascade. */
+const CHAIN_CASCADE_DEATH_INTERVAL = 0.2;
 
 export class EnemySystem {
   public readonly enemyLayer: Container;
@@ -100,20 +102,40 @@ export class EnemySystem {
       }
     }
 
-    // 2. Update all active enemies and enforce map collisions + 3-tile home leash
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
+    // 2. Update all active enemies in forward order (so chain heads move before their trailing segments)
+    const cascadeDead: Enemy[] = [];
+    for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy.isAlive()) {
-        this.removeEnemyAt(i);
         continue;
       }
 
+      if (enemy.pendingChainDeathTimer !== null) {
+        enemy.pendingChainDeathTimer -= dt;
+        if (enemy.pendingChainDeathTimer <= 0) {
+          enemy.pendingChainDeathTimer = null;
+          enemy.forceKill();
+          cascadeDead.push(enemy);
+          continue;
+        }
+      }
+
       enemy.update(deltaTime);
-      if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+      if (resolveCircleMapCollision(enemy.position, enemy.radius) && !enemy.isChainSegment) {
         enemy.bounceHeading();
       }
-      if (enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
+      if (!enemy.isChainSegment && enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
         resolveCircleMapCollision(enemy.position, enemy.radius);
+      }
+    }
+
+    for (let i = 0; i < cascadeDead.length; i++) {
+      this.handleEnemyDeath(cascadeDead[i]);
+    }
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      if (!this.enemies[i].isAlive()) {
+        this.removeEnemyAt(i);
       }
     }
 
@@ -237,6 +259,10 @@ export class EnemySystem {
     const invCellSize = 1 / cellSize;
 
     const resolvePair = (a: Enemy, b: Enemy): void => {
+      // Do not push apart segments belonging to the same caterpillar chain
+      if (a.chainId !== null && a.chainId === b.chainId) {
+        return;
+      }
       const minDist = a.radius + b.radius;
       const dx = b.position.x - a.position.x;
       const dy = b.position.y - a.position.y;
@@ -428,13 +454,51 @@ export class EnemySystem {
       for (const deadEnemy of killedByCollision) {
         this.handleEnemyDeath(deadEnemy);
       }
+
+      // Keep trailing chain segments aligned after collision pushes
+      for (let i = 0; i < this.enemies.length; i++) {
+        const enemy = this.enemies[i];
+        if (enemy.isAlive() && enemy.isChainSegment && enemy.chainPrev?.isAlive()) {
+          enemy.followChainLeader();
+        }
+      }
     }
   }
 
   /**
-   * Handles enemy death: removes the enemy and rolls independent loot drops.
+   * Handles enemy death: unlinks any chain, schedules disconnected trailing segments
+   * to die one by one every 0.2s, removes the enemy, and rolls independent loot drops.
    */
   public handleEnemyDeath(enemy: Enemy): void {
+    // Unlink from the segment/head directly ahead
+    if (enemy.chainPrev) {
+      if (enemy.chainPrev.chainNext === enemy) {
+        enemy.chainPrev.chainNext = null;
+      }
+      enemy.chainPrev = null;
+    }
+
+    // Any trailing segments behind this dead head/segment are now disconnected from the head:
+    // schedule them to die one by one at 0.2s intervals
+    let curr = enemy.chainNext;
+    enemy.chainNext = null;
+    let step = 1;
+    while (curr) {
+      const next = curr.chainNext;
+      curr.chainPrev = null;
+      if (curr.isAlive()) {
+        const delay = step * CHAIN_CASCADE_DEATH_INTERVAL;
+        if (
+          curr.pendingChainDeathTimer === null ||
+          delay < curr.pendingChainDeathTimer
+        ) {
+          curr.pendingChainDeathTimer = delay;
+        }
+        step++;
+      }
+      curr = next;
+    }
+
     const idx = this.enemies.indexOf(enemy);
     if (idx !== -1) {
       this.removeEnemyAt(idx);
@@ -487,6 +551,7 @@ export class EnemySystem {
     if (this.tileEnemies[tileIdx] === null) {
       this.tileEnemies[tileIdx] = enemy;
     }
+    this.spawnChainSegmentsForHead(enemy);
     return enemy;
   }
 
@@ -495,6 +560,19 @@ export class EnemySystem {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       if (!this.enemies[i].refreshFromDefinition()) {
         this.removeEnemyAt(i);
+      }
+    }
+    // Sync chain offset/size from head definitions onto live trailing segments
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
+      if (!enemy.isChainSegment && enemy.definition.segments) {
+        const spec = enemy.definition.segments;
+        let curr = enemy.chainNext;
+        while (curr) {
+          curr.chainOffset = spec.offset;
+          curr.radius = spec.size;
+          curr = curr.chainNext;
+        }
       }
     }
     for (let i = this.lootDrops.length - 1; i >= 0; i--) {
@@ -625,6 +703,50 @@ export class EnemySystem {
     const enemy = new Enemy(this.nextEnemyId++, typeId, spawnX, spawnY, tx, ty);
     this.enemies.push(enemy);
     this.tileEnemies[ty * MAP_GRID_SIZE + tx] = enemy;
+    this.spawnChainSegmentsForHead(enemy);
+  }
+
+  /**
+   * Spawns individual linked segment enemies behind a segmented head enemy (e.g. Caterpillar).
+   * Segments share the head's chainId and follow each other at `segments.offset`.
+   */
+  private spawnChainSegmentsForHead(head: Enemy): void {
+    const spec = head.definition.segments;
+    if (!spec || spec.count <= 0) {
+      return;
+    }
+
+    const segmentTypeId: EnemyTypeId = ENEMY_DEFINITIONS['caterpillar_segment']
+      ? 'caterpillar_segment'
+      : head.definition.id;
+
+    head.chainId = head.id;
+    let prev = head;
+    const angle = head.getFacingAngle();
+
+    for (let i = 0; i < spec.count; i++) {
+      const segX = prev.position.x - Math.cos(angle) * spec.offset;
+      const segY = prev.position.y - Math.sin(angle) * spec.offset;
+      const seg = new Enemy(
+        this.nextEnemyId++,
+        segmentTypeId,
+        segX,
+        segY,
+        head.homeTileX,
+        head.homeTileY,
+      );
+      seg.chainId = head.id;
+      seg.isChainSegment = true;
+      seg.chainOffset = spec.offset;
+      seg.radius = spec.size;
+      seg.setFacingAngle(angle);
+      seg.chainPrev = prev;
+      prev.chainNext = seg;
+
+      resolveCircleMapCollision(seg.position, seg.radius);
+      this.enemies.push(seg);
+      prev = seg;
+    }
   }
 
   private removeEnemyAt(index: number): void {

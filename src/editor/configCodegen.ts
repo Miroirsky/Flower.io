@@ -232,6 +232,17 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
       lines.push(`      radiusFactor: ${formatNum(e.abdomen.radiusFactor)},`);
       lines.push('    },');
     }
+    if (e.segments) {
+      lines.push('    segments: {');
+      lines.push(`      count: ${Math.round(e.segments.count)},`);
+      lines.push(`      offset: ${formatNum(e.segments.offset)},`);
+      lines.push(`      size: ${formatNum(e.segments.size)},`);
+      lines.push(`      eyeSize: ${formatNum(e.segments.eyeSize)},`);
+      lines.push('    },');
+    }
+    if (e.isSegmentBody) {
+      lines.push('    isSegmentBody: true,');
+    }
     lines.push(`    wanderSpeedMin: ${formatNum(e.wanderSpeedMin)},`);
     lines.push(`    wanderSpeedMax: ${formatNum(e.wanderSpeedMax)},`);
     lines.push(`    wanderDurationMin: ${formatNum(e.wanderDurationMin)},`);

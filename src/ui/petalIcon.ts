@@ -203,6 +203,91 @@ export function createEnemyIconSvg(
   const g = document.createElementNS(SVG_NS, 'g');
   g.setAttribute('transform', 'translate(32 32) rotate(-28)');
 
+  if (enemy.isSegmentBody) {
+    const r = 15.5;
+    const outlineRatio =
+      enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.25;
+    const innerR = Math.max(r * (1 - outlineRatio), 2);
+
+    const outer = document.createElementNS(SVG_NS, 'circle');
+    outer.setAttribute('cx', '0');
+    outer.setAttribute('cy', '0');
+    outer.setAttribute('r', String(r));
+    outer.setAttribute('fill', outlineCss);
+
+    const inner = document.createElementNS(SVG_NS, 'circle');
+    inner.setAttribute('cx', '0');
+    inner.setAttribute('cy', '0');
+    inner.setAttribute('r', String(innerR));
+    inner.setAttribute('fill', bodyCss);
+
+    g.append(outer, inner);
+    svg.appendChild(g);
+    return svg;
+  }
+
+  if (enemy.segments) {
+    const r = 11;
+    const outlineRatio =
+      enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.25;
+    const innerR = Math.max(r * (1 - outlineRatio), 2);
+    const segR = Math.max(4, Math.min(12, r * (enemy.segments.size / Math.max(0.1, enemy.radius))));
+    const segInnerR = Math.max(segR * (1 - outlineRatio), 1.5);
+
+    // Draw 3 trailing balls curving behind the head
+    const trailOffsets: readonly [number, number][] = [
+      [-19, 6],
+      [-11, 2],
+      [-3, 0],
+    ];
+    for (const [tx, ty] of trailOffsets) {
+      const segOuter = document.createElementNS(SVG_NS, 'circle');
+      segOuter.setAttribute('cx', String(tx));
+      segOuter.setAttribute('cy', String(ty));
+      segOuter.setAttribute('r', String(segR));
+      segOuter.setAttribute('fill', outlineCss);
+
+      const segInner = document.createElementNS(SVG_NS, 'circle');
+      segInner.setAttribute('cx', String(tx));
+      segInner.setAttribute('cy', String(ty));
+      segInner.setAttribute('r', String(segInnerR));
+      segInner.setAttribute('fill', bodyCss);
+
+      g.append(segOuter, segInner);
+    }
+
+    // Head with two black round eyes
+    const headX = 10;
+    const headOuter = document.createElementNS(SVG_NS, 'circle');
+    headOuter.setAttribute('cx', String(headX));
+    headOuter.setAttribute('cy', '0');
+    headOuter.setAttribute('r', String(r));
+    headOuter.setAttribute('fill', outlineCss);
+
+    const headInner = document.createElementNS(SVG_NS, 'circle');
+    headInner.setAttribute('cx', String(headX));
+    headInner.setAttribute('cy', '0');
+    headInner.setAttribute('r', String(innerR));
+    headInner.setAttribute('fill', bodyCss);
+
+    const eyeR = Math.max(1.5, Math.min(4, (enemy.segments.eyeSize / Math.max(0.1, enemy.radius)) * r));
+    const eye1 = document.createElementNS(SVG_NS, 'circle');
+    eye1.setAttribute('cx', String(headX + r * 0.34));
+    eye1.setAttribute('cy', String(-r * 0.34));
+    eye1.setAttribute('r', String(eyeR));
+    eye1.setAttribute('fill', '#1e1e1e');
+
+    const eye2 = document.createElementNS(SVG_NS, 'circle');
+    eye2.setAttribute('cx', String(headX + r * 0.34));
+    eye2.setAttribute('cy', String(r * 0.34));
+    eye2.setAttribute('r', String(eyeR));
+    eye2.setAttribute('fill', '#1e1e1e');
+
+    g.append(headOuter, headInner, eye1, eye2);
+    svg.appendChild(g);
+    return svg;
+  }
+
   const r = enemy.abdomen ? 12.5 : 15.5;
   const outlineRatio =
     enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.28;

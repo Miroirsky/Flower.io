@@ -1217,6 +1217,107 @@ export class CreativeModeUI {
       card.appendChild(abGrid);
     }
 
+    // Optional Multi-Segment Chain Body (e.g. Caterpillar)
+    const segmentsToggle = createCheckboxField({
+      label: 'Segmented Chain Body (Caterpillar)',
+      checked: Boolean(enemy.segments),
+      onChange: (checked) => {
+        configStore.updateDraft((d) => {
+          if (!d.enemies[eid]) return;
+          if (checked) {
+            d.enemies[eid].segments = {
+              count: 10,
+              offset: 0.62,
+              size: 0.46,
+              eyeSize: 0.09,
+            };
+          } else {
+            delete d.enemies[eid].segments;
+          }
+        });
+        this.renderActiveTab();
+      },
+    });
+    card.appendChild(segmentsToggle);
+
+    if (enemy.segments) {
+      const segGrid = document.createElement('div');
+      segGrid.className = 'editor-form-grid';
+
+      segGrid.appendChild(
+        createNumberField({
+          label: 'Segment Count',
+          value: enemy.segments.count,
+          min: 1,
+          max: 40,
+          step: 1,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              if (d.enemies[eid]?.segments) {
+                d.enemies[eid].segments.count = Math.max(1, Math.round(val));
+              }
+            });
+          },
+        }),
+      );
+
+      segGrid.appendChild(
+        createNumberField({
+          label: 'Segment Offset',
+          suffix: 'wu',
+          value: enemy.segments.offset,
+          min: 0.05,
+          max: 5,
+          step: 0.02,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              if (d.enemies[eid]?.segments) {
+                d.enemies[eid].segments.offset = val;
+              }
+            });
+          },
+        }),
+      );
+
+      segGrid.appendChild(
+        createNumberField({
+          label: 'Segment Size',
+          suffix: 'wu',
+          value: enemy.segments.size,
+          min: 0.05,
+          max: 4,
+          step: 0.02,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              if (d.enemies[eid]?.segments) {
+                d.enemies[eid].segments.size = val;
+              }
+            });
+          },
+        }),
+      );
+
+      segGrid.appendChild(
+        createNumberField({
+          label: 'Eye Size',
+          suffix: 'wu',
+          value: enemy.segments.eyeSize,
+          min: 0.01,
+          max: 1,
+          step: 0.01,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              if (d.enemies[eid]?.segments) {
+                d.enemies[eid].segments.eyeSize = val;
+              }
+            });
+          },
+        }),
+      );
+
+      card.appendChild(segGrid);
+    }
+
     this.contentArea.append(selectorBar, card);
   }
 

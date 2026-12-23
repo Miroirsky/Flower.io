@@ -39,6 +39,17 @@ export interface EnemyAbdomenSpec {
   readonly radiusFactor: number;
 }
 
+export interface EnemySegmentsSpec {
+  /** Number of trailing body balls behind the head. */
+  readonly count: number;
+  /** Center-to-center spacing between consecutive balls in world units. */
+  readonly offset: number;
+  /** Radius of each trailing segment ball in world units. */
+  readonly size: number;
+  /** Radius of each round black eye on the head in world units. */
+  readonly eyeSize: number;
+}
+
 export interface EditableEnemyConfig {
   name: string;
   rarity: Rarity;
@@ -52,6 +63,14 @@ export interface EditableEnemyConfig {
     offsetFactor: number;
     radiusFactor: number;
   };
+  segments?: {
+    count: number;
+    offset: number;
+    size: number;
+    eyeSize: number;
+  };
+  /** When true, renders as a plain round segment ball without mandibles or eyes. */
+  isSegmentBody?: boolean;
   wanderSpeedMin: number;
   wanderSpeedMax: number;
   wanderDurationMin: number;
@@ -74,6 +93,10 @@ export interface EnemyDefinition {
   readonly mandibleColor: number;
   /** Optional rear abdomen segment (e.g. Worker Ant two-segment silhouette). */
   readonly abdomen?: EnemyAbdomenSpec;
+  /** Optional multi-ball following chain body (e.g. Caterpillar). */
+  readonly segments?: EnemySegmentsSpec;
+  /** When true, renders as a plain round segment ball without mandibles or eyes. */
+  readonly isSegmentBody?: boolean;
   /** Wandering speed range in world units per second. */
   readonly wanderSpeedMin: number;
   readonly wanderSpeedMax: number;
@@ -100,6 +123,15 @@ function buildEnemyDefinition(
       }
     : undefined;
 
+  const segments = raw.segments
+    ? {
+        count: Math.max(1, Math.round(raw.segments.count)),
+        offset: Math.max(0.05, raw.segments.offset),
+        size: Math.max(0.05, raw.segments.size),
+        eyeSize: Math.max(0.01, raw.segments.eyeSize),
+      }
+    : undefined;
+
   return {
     id,
     name: raw.name,
@@ -111,6 +143,8 @@ function buildEnemyDefinition(
     outlineWidth: raw.outlineWidth,
     mandibleColor: hexToNumber(raw.mandibleColor),
     ...(abdomen ? { abdomen } : {}),
+    ...(segments ? { segments } : {}),
+    ...(raw.isSegmentBody ? { isSegmentBody: true } : {}),
     wanderSpeedMin: raw.wanderSpeedMin,
     wanderSpeedMax: raw.wanderSpeedMax,
     wanderDurationMin: raw.wanderDurationMin,

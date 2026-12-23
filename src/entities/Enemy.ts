@@ -39,6 +39,19 @@ export class Enemy {
   public readonly homeWorldY: number;
   public radius: number;
 
+  /** Shared chain ID for multi-segment enemies (e.g. Caterpillar head + segments). */
+  public chainId: number | null = null;
+  /** Segment or head directly ahead of this segment in a chain. */
+  public chainPrev: Enemy | null = null;
+  /** Segment directly behind this enemy in a chain. */
+  public chainNext: Enemy | null = null;
+  /** Follow distance (world units) behind chainPrev. */
+  public chainOffset = 0;
+  /** True for trailing body segments spawned by a head enemy. */
+  public isChainSegment = false;
+  /** Countdown (seconds) until cascade death after being disconnected from the head. */
+  public pendingChainDeathTimer: number | null = null;
+
   private readonly typeId: EnemyTypeId;
   private viewInstance: Container | null = null;
   private bodyContainer: Container | null = null;
@@ -144,6 +157,41 @@ export class Enemy {
     return this.hp;
   }
 
+  public getFacingAngle(): number {
+    return this.facingAngle;
+  }
+
+  public setFacingAngle(angle: number): void {
+    this.facingAngle = angle;
+    this.targetAngle = angle;
+  }
+
+  /** Immediately marks this enemy dead (used for disconnected chain cascade death). */
+  public forceKill(): void {
+    this.hp = 0;
+    this.alive = false;
+  }
+
+  /** Moves this trailing segment to stay at `chainOffset` behind `chainPrev`. */
+  public followChainLeader(): void {
+    const prev = this.chainPrev;
+    if (!prev || !prev.isAlive() || this.chainOffset <= 0) {
+      return;
+    }
+    const dx = this.position.x - prev.position.x;
+    const dy = this.position.y - prev.position.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 1e-5) {
+      this.position.x = prev.position.x + (dx / dist) * this.chainOffset;
+      this.position.y = prev.position.y + (dy / dist) * this.chainOffset;
+      this.facingAngle = Math.atan2(-dy, -dx);
+    } else {
+      this.position.x = prev.position.x - Math.cos(prev.facingAngle) * this.chainOffset;
+      this.position.y = prev.position.y - Math.sin(prev.facingAngle) * this.chainOffset;
+      this.facingAngle = prev.facingAngle;
+    }
+  }
+
   /** Adds a smooth knockback impulse whose integrated travel distance equals (dx, dy) in world units. */
   public applyKnockback(dx: number, dy: number): void {
     this.knockbackVelocity.x += dx * KNOCKBACK_DAMPING;
@@ -158,6 +206,9 @@ export class Enemy {
 
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlashTimer = GAME_CONFIG.enemies.hitFlashDuration;
+    if (this.isChainSegment && this.hudContainer) {
+      this.hudContainer.visible = true;
+    }
     this.redrawHealthFill();
 
     if (this.hp <= 0) {
@@ -176,17 +227,19 @@ export class Enemy {
       return;
     }
 
-    this.stateTimer -= deltaTime;
-    if (this.stateTimer <= 0) {
-      this.enterNextWanderState();
-    }
+    if (!this.isChainSegment) {
+      this.stateTimer -= deltaTime;
+      if (this.stateTimer <= 0) {
+        this.enterNextWanderState();
+      }
 
-    if (this.isWandering) {
-      const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
-      this.facingAngle +=
-        angleDiff * Math.min(1, deltaTime * GAME_CONFIG.enemies.turnSmoothing);
-      this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
-      this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
+      if (this.isWandering) {
+        const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
+        this.facingAngle +=
+          angleDiff * Math.min(1, deltaTime * GAME_CONFIG.enemies.turnSmoothing);
+        this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
+        this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
+      }
     }
 
     if (
@@ -207,6 +260,10 @@ export class Enemy {
       }
     }
 
+    if (this.isChainSegment && this.chainPrev && this.chainPrev.isAlive()) {
+      this.followChainLeader();
+    }
+
     if (this.bodyContainer) {
       this.bodyContainer.rotation = this.facingAngle;
     }
@@ -214,10 +271,12 @@ export class Enemy {
     if (this.hitFlashTimer > 0) {
       const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - deltaTime);
+      const flashAlpha =
+        flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
+      const flashVisible = this.hitFlashTimer > 0;
       if (this.hitOverlay) {
-        this.hitOverlay.alpha =
-          flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
-        this.hitOverlay.visible = this.hitFlashTimer > 0;
+        this.hitOverlay.alpha = flashAlpha;
+        this.hitOverlay.visible = flashVisible;
       }
     }
   }
@@ -327,9 +386,50 @@ export class Enemy {
     }
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
     const def = this.definition;
-    const r = def.radius * s;
+    const r = this.radius * s;
     const outlinePx = def.outlineWidth * s;
     const innerR = Math.max(r - outlinePx, 1);
+
+    if (def.isSegmentBody || this.isChainSegment) {
+      // Plain round segment ball (same colors, darker outline, no mandibles or eyes)
+      this.bodyGraphics
+        .circle(0, 0, r)
+        .fill({ color: def.outlineColor })
+        .circle(0, 0, innerR)
+        .fill({ color: def.bodyColor });
+
+      this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
+      this.hitOverlay.visible = false;
+      this.hitOverlay.alpha = 0;
+
+      this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
+      return;
+    }
+
+    if (def.segments) {
+      // Caterpillar head: round body with darker outline and two black round eyes facing +X
+      this.bodyGraphics
+        .circle(0, 0, r)
+        .fill({ color: def.outlineColor })
+        .circle(0, 0, innerR)
+        .fill({ color: def.bodyColor });
+
+      const eyeR = Math.max(1.5, def.segments.eyeSize * s);
+      const eyeX = r * 0.34;
+      const eyeY = r * 0.34;
+      this.bodyGraphics
+        .circle(eyeX, -eyeY, eyeR)
+        .fill({ color: 0x1e1e1e })
+        .circle(eyeX, eyeY, eyeR)
+        .fill({ color: 0x1e1e1e });
+
+      this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
+      this.hitOverlay.visible = false;
+      this.hitOverlay.alpha = 0;
+
+      this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
+      return;
+    }
 
     // Shift main circle slightly forward when an abdomen segment is present so the silhouette balances around (0, 0)
     const frontX = def.abdomen ? r * 0.14 : 0;
@@ -445,6 +545,11 @@ export class Enemy {
     rarityText.position.set(barLeftX + barWidth - 3, barTopY + barHeight + 3);
 
     this.hudContainer.addChild(nameText, barBg, this.hpBarFill, rarityText);
+    if (this.isChainSegment) {
+      nameText.visible = false;
+      rarityText.visible = false;
+      this.hudContainer.visible = this.hp < this.definition.maxHp;
+    }
   }
 
   private redrawHealthFill(): void {
