@@ -3,6 +3,10 @@ import { Petal } from '../entities/Petal';
 import { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import type { InventoryItem } from '../systems/InventoryManager';
+import {
+  computeRevivePetalPose,
+  type ReviveAnimationState,
+} from '../systems/PetalSystem';
 import type { BinaryPeerPose } from './binaryCodec';
 import { TimedEntityInterpolator } from './InterpolationBuffer';
 import type { NetPetalState, NetPlayerState } from './protocol';
@@ -44,7 +48,11 @@ export class RemotePlayerVisual {
   private lastMeshSeq = 0;
   private latestPetals: readonly NetPetalState[] = [];
   private isDetailed = true;
+  private isPartyMember = false;
   private localOrbitAngle = 0;
+  private localRespawnRemaining = 0;
+  private localReviveProgress = 0;
+  private isBeingRevived = false;
   private instanceSeq = 1;
 
   constructor(initial: NetPlayerState, serverTimeMs = performance.now()) {
@@ -116,9 +124,19 @@ export class RemotePlayerVisual {
     }
 
     this.player.setDisplayName(state.name);
+    this.isPartyMember = isPartyMember;
     this.player.setPartyHighlight(isPartyMember, isPartyLeader);
     this.player.applyAuthoritativeHealth(state.hp, state.alive, state.hitFlash);
     this.player.setDefeatedVisual(state.defeatedVisual || !state.alive);
+    if (!state.alive) {
+      this.localRespawnRemaining = state.respawnRemaining ?? 0;
+      this.localReviveProgress = state.reviveProgress ?? 0;
+      this.isBeingRevived = Boolean(state.reviverId);
+    } else {
+      this.localRespawnRemaining = 0;
+      this.localReviveProgress = 0;
+      this.isBeingRevived = false;
+    }
 
     if (!this.isDetailed) {
       this.latestPetals = [];
@@ -177,6 +195,7 @@ export class RemotePlayerVisual {
     deltaTime: number,
     renderServerTimeMs: number,
     localNowMs: number,
+    reviveAnim: ReviveAnimationState | null = null,
   ): void {
     const dt = Math.max(deltaTime, 0);
     const smooth = 1 - Math.exp(-20 * dt);
@@ -234,6 +253,23 @@ export class RemotePlayerVisual {
 
     this.player.syncVisuals(screenX, screenY, pixelsPerWorldUnit);
 
+    if (!this.player.isAlive() && this.isPartyMember) {
+      if (this.isBeingRevived) {
+        const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+        this.localReviveProgress = Math.min(1, this.localReviveProgress + dt / revDur);
+      } else if (this.localRespawnRemaining > 0) {
+        this.localRespawnRemaining = Math.max(0, this.localRespawnRemaining - dt);
+      }
+      this.player.setDownedReviveVisual(
+        true,
+        this.localReviveProgress,
+        this.localRespawnRemaining,
+        this.isBeingRevived,
+      );
+    } else {
+      this.player.setDownedReviveVisual(false, 0, 0, false);
+    }
+
     const showPetals =
       this.isDetailed &&
       !this.player.isDefeatedVisual() &&
@@ -241,6 +277,30 @@ export class RemotePlayerVisual {
     this.petalContainer.visible = showPetals;
 
     if (showPetals) {
+      if (reviveAnim && this.latestPetals.length > 0) {
+        const count = this.latestPetals.length;
+        for (let i = 0; i < count; i++) {
+          const net = this.latestPetals[i];
+          const petal = this.petalsBySlot.get(net.slotIndex);
+          if (!petal) {
+            continue;
+          }
+          const pose = computeRevivePetalPose(i, count, reviveAnim);
+          petal.setWorldPosition(pose.worldX, pose.worldY);
+          this.petalAnglesBySlot.set(net.slotIndex, pose.facingAngle);
+          petal.syncVisuals(
+            cameraX,
+            cameraY,
+            centerX,
+            centerY,
+            pixelsPerWorldUnit,
+            pose.facingAngle,
+          );
+          petal.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
+          petal.view.visible = true;
+        }
+        return;
+      }
       this.localOrbitAngle =
         (this.localOrbitAngle + GAME_CONFIG.petals.rotationSpeedRadPerSec * dt) %
         (Math.PI * 2);

@@ -131,20 +131,40 @@ export function encodeWireSnapshot(
       ];
     }
     const flags = (p.alive ? 1 : 0) | (p.defeatedVisual ? 2 : 0);
-    players[i] = [
-      p.id,
-      q100(p.x),
-      q100(p.y),
-      q100(p.vx),
-      q100(p.vy),
-      q100(p.lookX),
-      q100(p.lookY),
-      q10(p.hp),
-      flags,
-      q100(p.hitFlash),
-      q100(p.orbitAngle),
-      petals,
-    ];
+    if (!p.alive) {
+      players[i] = [
+        p.id,
+        q100(p.x),
+        q100(p.y),
+        q100(p.vx),
+        q100(p.vy),
+        q100(p.lookX),
+        q100(p.lookY),
+        q10(p.hp),
+        flags,
+        q100(p.hitFlash),
+        q100(p.orbitAngle),
+        petals,
+        Math.max(0, q100(p.respawnRemaining ?? 0)),
+        Math.max(0, Math.min(1000, q1000(p.reviveProgress ?? 0))),
+        p.reviverId ?? '',
+      ];
+    } else {
+      players[i] = [
+        p.id,
+        q100(p.x),
+        q100(p.y),
+        q100(p.vx),
+        q100(p.vy),
+        q100(p.lookX),
+        q100(p.lookY),
+        q10(p.hp),
+        flags,
+        q100(p.hitFlash),
+        q100(p.orbitAngle),
+        petals,
+      ];
+    }
   }
 
   const enemies: WireEnemyTuple[] = new Array(src.enemies.length);
@@ -252,6 +272,15 @@ export function decodeWireSnapshot(
       };
     }
 
+    const alive = (flags & 1) !== 0;
+    const downedExtra =
+      !alive && tp.length === 15
+        ? {
+            respawnRemaining: tp[12] / 100,
+            reviveProgress: tp[13] / 1000,
+            reviverId: tp[14].length > 0 ? tp[14] : null,
+          }
+        : undefined;
     players[i] = {
       id,
       name: meta?.name ?? 'Player',
@@ -263,13 +292,14 @@ export function decodeWireSnapshot(
       lookY: tp[6] / 100,
       hp: tp[7] / 10,
       maxHp: meta?.maxHp ?? 100,
-      alive: (flags & 1) !== 0,
+      alive,
       defeatedVisual: (flags & 2) !== 0,
       hitFlash: tp[9] / 100,
       partyId: meta?.partyId ?? null,
       isHost: meta?.isHost ?? false,
       orbitAngle: tp[10] / 100,
       petals,
+      ...(downedExtra ?? {}),
     };
   }
 

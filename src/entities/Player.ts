@@ -25,6 +25,8 @@ export class Player {
   private readonly deadEyesContainer: Container;
   private readonly hitOverlay: Graphics;
   private readonly partyRing: Graphics;
+  private readonly reviveRing: Graphics;
+  private readonly reviveText: Text;
   private readonly nameText: Text;
   private readonly hpBarContainer: Container;
   private readonly hpBarFill: Graphics;
@@ -57,6 +59,25 @@ export class Player {
     // Subtle glowing ring shown around party teammates in multiplayer
     this.partyRing = new Graphics();
     this.partyRing.visible = false;
+
+    // Circular progress ring shown around a downed player when revivable / being revived
+    this.reviveRing = new Graphics();
+    this.reviveRing.visible = false;
+
+    this.reviveText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'Ubuntu, "Segoe UI", system-ui, sans-serif',
+        fontWeight: '700',
+        fontSize: 24,
+        fill: '#80ffaa',
+        stroke: { color: '#1e1e1e', width: 6, join: 'round' },
+      }),
+      resolution: 2,
+    });
+    this.reviveText.anchor.set(0.5, 0);
+    this.reviveText.position.set(0, (cfg.radius + 0.32) * s);
+    this.reviveText.visible = false;
 
     const body = new Graphics();
     body
@@ -140,12 +161,14 @@ export class Player {
 
     this.view.addChild(
       this.partyRing,
+      this.reviveRing,
       body,
       this.hitOverlay,
       this.eyesContainer,
       this.deadEyesContainer,
       this.hpBarContainer,
       this.nameText,
+      this.reviveText,
     );
   }
 
@@ -291,7 +314,60 @@ export class Player {
       this.hitFlashTimer = 0;
       this.hitOverlay.visible = false;
       this.hitOverlay.alpha = 0;
+    } else {
+      this.reviveRing.visible = false;
+      this.reviveText.visible = false;
     }
+  }
+
+  /**
+   * Renders the downed/revive circular progress indicator around a defeated player.
+   */
+  public setDownedReviveVisual(
+    visible: boolean,
+    reviveProgress: number,
+    respawnRemaining: number,
+    isBeingRevived: boolean,
+  ): void {
+    if (!visible) {
+      this.reviveRing.visible = false;
+      this.reviveText.visible = false;
+      return;
+    }
+
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const ringRadius = (this.radius + 0.24) * s;
+    const progress = clamp(reviveProgress, 0, 1);
+
+    this.reviveRing.clear();
+    // Background ring track
+    this.reviveRing
+      .circle(0, 0, ringRadius)
+      .stroke({
+        color: isBeingRevived ? 0x1e1e1e : 0x5ce1e6,
+        width: 0.1 * s,
+        alpha: isBeingRevived ? 0.55 : 0.65,
+      });
+
+    if (isBeingRevived && progress > 0.001) {
+      const startAngle = -Math.PI * 0.5;
+      const endAngle = startAngle + progress * Math.PI * 2;
+      this.reviveRing
+        .arc(0, 0, ringRadius, startAngle, endAngle)
+        .stroke({ color: 0x4ef080, width: 0.11 * s, cap: 'round', alpha: 0.98 });
+    }
+    this.reviveRing.visible = true;
+
+    if (isBeingRevived) {
+      const rem = Math.max(0, (1 - progress) * GAME_CONFIG.player.reviveDuration);
+      this.reviveText.text = `Reviving ${rem.toFixed(1)}s`;
+      this.reviveText.style.fill = '#80ffaa';
+    } else {
+      const rem = Math.max(0, Math.ceil(respawnRemaining));
+      this.reviveText.text = `Revive (${rem}s)`;
+      this.reviveText.style.fill = '#9ef4ff';
+    }
+    this.reviveText.visible = true;
   }
 
   /** Restores full HP and returns the player to the given world coordinates (default: map center). */

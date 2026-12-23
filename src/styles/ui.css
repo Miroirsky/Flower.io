@@ -2062,8 +2062,12 @@ body.is-dragging-petal {
 .death-screen-actions {
   position: absolute;
   left: 50%;
-  top: 72%;
+  top: 74%;
   transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.25s ease;
@@ -2074,10 +2078,49 @@ body.is-dragging-petal {
   pointer-events: auto;
 }
 
-.death-respawn-btn {
-  min-width: 190px;
-  padding: 13px 34px;
+.death-status-text {
   font-size: 24px;
+  font-weight: 700;
+  color: #ffffff;
+  text-align: center;
+  white-space: nowrap;
+  -webkit-text-stroke: 4px #1e1e1e;
+}
+
+.death-status-text.is-reviving {
+  color: #80ffaa;
+}
+
+.death-substatus-text {
+  font-size: 14px;
+  font-weight: 700;
+  color: #d6f5ff;
+  text-align: center;
+  -webkit-text-stroke: 3px #1e1e1e;
+}
+
+.death-revive-bar-track {
+  width: 240px;
+  height: 14px;
+  border-radius: 999px;
+  background-color: rgba(20, 24, 30, 0.85);
+  border: 3px solid #1e1e1e;
+  overflow: hidden;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+.death-revive-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2ecc71, #72ff9e);
+  border-radius: 999px;
+  transition: width 0.05s linear;
+}
+
+.death-respawn-btn {
+  min-width: 220px;
+  padding: 12px 28px;
+  font-size: 21px;
   font-weight: 700;
   color: #ffffff;
   background-color: #2ecc71;
@@ -2086,7 +2129,7 @@ body.is-dragging-petal {
   cursor: pointer;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   transition: transform 0.12s ease, filter 0.12s ease;
-  -webkit-text-stroke: 4px #1e1e1e;
+  -webkit-text-stroke: 3.6px #1e1e1e;
 }
 
 .death-respawn-btn:hover {

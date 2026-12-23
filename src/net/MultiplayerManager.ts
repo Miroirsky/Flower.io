@@ -13,7 +13,7 @@ import type {
 } from '../systems/EnemySystem';
 import type { InventoryManager } from '../systems/InventoryManager';
 import type { MovementSystem } from '../systems/MovementSystem';
-import { PetalSystem } from '../systems/PetalSystem';
+import { PetalSystem, type ReviveAnimationState } from '../systems/PetalSystem';
 import type { MapPlayerMarker } from '../ui/MapUI';
 import { clamp } from '../utils/math';
 import {
@@ -117,6 +117,13 @@ export interface ToastNotification {
     readonly petalId: PetalTypeId;
     readonly rarity: Rarity;
   };
+}
+
+export interface LocalDownedStatus {
+  readonly respawnRemaining: number;
+  readonly reviveProgress: number;
+  readonly isBeingRevived: boolean;
+  readonly reviverName: string | null;
 }
 
 export interface ServerPlayerSummary {
@@ -294,6 +301,15 @@ export class MultiplayerManager {
   };
   private readonly reusableParticipants: SimulationPlayerParticipant[] = [];
   private readonly hostDaisyQueryScratch: import('../entities/Enemy').Enemy[] = [];
+  private readonly hostDownedStates = new Map<
+    string,
+    {
+      respawnRemaining: number;
+      reviveElapsed: number;
+      reviverId: string | null;
+    }
+  >();
+  private readonly hostReviveTargetByReviver = new Map<string, string>();
 
   // --- Client-mode state ---
   private clientConn: NetConnection | null = null;
@@ -327,6 +343,10 @@ export class MultiplayerManager {
   private hasReceivedFirstSnapshot = false;
   private clientBridgedViaPeerId: string | null = null;
   private clientHelperForIds: string[] = [];
+  private readonly clientReviveProgressByDownedId = new Map<string, number>();
+  private clientLocalRespawnRemaining = 0;
+  private clientLocalReviveProgress = 0;
+  private clientLocalReviverId: string | null = null;
 
   // --- Shared local UI state (Host or Client) ---
   private incomingInvites: PartyInviteInfo[] = [];
@@ -1074,9 +1094,66 @@ export class MultiplayerManager {
   }
 
   public notifyLocalRespawn(): void {
-    if (this.mode === 'client' && this.clientConn?.isOpen()) {
+    if (this.mode === 'host') {
+      this.hostDownedStates.delete(this.localPlayerId);
+      for (const [reviverId, targetId] of this.hostReviveTargetByReviver) {
+        if (targetId === this.localPlayerId) {
+          this.hostReviveTargetByReviver.delete(reviverId);
+        }
+      }
+      this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientLocalRespawnRemaining = 0;
+      this.clientLocalReviveProgress = 0;
+      this.clientLocalReviverId = null;
+      this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
       this.sendClientControl({ type: 'RESPAWN' });
     }
+  }
+
+  /**
+   * Returns the local player's authoritative downed/revive status in multiplayer (Host or Client),
+   * or null if solo or alive.
+   */
+  public getLocalDownedStatus(): LocalDownedStatus | null {
+    if (this.deps.localPlayer.isAlive()) {
+      return null;
+    }
+    if (this.mode === 'host') {
+      const state = this.hostDownedStates.get(this.localPlayerId);
+      if (!state) {
+        return {
+          respawnRemaining: GAME_CONFIG.player.respawnCooldown,
+          reviveProgress: 0,
+          isBeingRevived: false,
+          reviverName: null,
+        };
+      }
+      const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+      const reviverName = state.reviverId
+        ? this.getHostPlayerName(state.reviverId)
+        : null;
+      return {
+        respawnRemaining: state.respawnRemaining,
+        reviveProgress: Math.min(1, state.reviveElapsed / revDur),
+        isBeingRevived: state.reviverId !== null,
+        reviverName,
+      };
+    }
+    if (this.mode === 'client') {
+      const reviverName = this.clientLocalReviverId
+        ? (this.clientPlayers.get(this.clientLocalReviverId)?.name ??
+            this.clientPlayerMeta.get(this.clientLocalReviverId)?.name ??
+            'Teammate')
+        : null;
+      return {
+        respawnRemaining: this.clientLocalRespawnRemaining,
+        reviveProgress: this.clientLocalReviveProgress,
+        isBeingRevived: this.clientLocalReviverId !== null,
+        reviverName,
+      };
+    }
+    return null;
   }
 
   // ===========================================================================
@@ -1167,6 +1244,9 @@ export class MultiplayerManager {
       hostHooks,
     );
 
+    // 3b. Authoritative 10s respawn timer & 5s party touch-revive simulation
+    this.updateHostDownedAndRevive(deltaTime);
+
     // 4. Local Host petals + combat (spatially queried nearby enemies for O(1) Daisy targeting)
     const hostNearbyEnemies = this.deps.enemySystem.queryEnemiesInAABB(
       camX - 12,
@@ -1175,6 +1255,7 @@ export class MultiplayerManager {
       camY + 12,
       this.hostDaisyQueryScratch,
     );
+    const localReviveAnim = this.getHostReviveAnimForReviver(this.localPlayerId);
     this.deps.localPetalSystem.update(
       this.deps.localPlayer,
       hostNearbyEnemies,
@@ -1184,13 +1265,33 @@ export class MultiplayerManager {
       pixelsPerWorldUnit,
       camX,
       camY,
+      localReviveAnim,
     );
-    if (this.deps.localPlayer.isAlive()) {
+    if (this.deps.localPlayer.isAlive() && !localReviveAnim) {
       this.deps.combatSystem.update(
         this.deps.localPetalSystem,
         this.deps.enemySystem,
         this.localPlayerId,
       );
+    }
+
+    // Update downed/revive progress ring on local Host player when downed
+    if (!this.deps.localPlayer.isAlive()) {
+      const localDowned = this.hostDownedStates.get(this.localPlayerId);
+      const localInParty = this.getHostPlayerPartyId(this.localPlayerId) !== null;
+      if (localDowned && (localDowned.reviverId !== null || localInParty)) {
+        const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+        this.deps.localPlayer.setDownedReviveVisual(
+          true,
+          Math.min(1, localDowned.reviveElapsed / revDur),
+          localDowned.respawnRemaining,
+          localDowned.reviverId !== null,
+        );
+      } else {
+        this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
+      }
+    } else {
+      this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
     }
 
     // 5. Remote players' petals + combat + visuals
@@ -1210,8 +1311,22 @@ export class MultiplayerManager {
         centerY + (client.player.position.y - camY) * pixelsPerWorldUnit;
       client.player.syncVisuals(screenX, screenY, pixelsPerWorldUnit);
 
+      if (!client.player.isAlive() && isPartyMember) {
+        const downed = this.hostDownedStates.get(client.id);
+        const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+        client.player.setDownedReviveVisual(
+          Boolean(downed),
+          downed ? Math.min(1, downed.reviveElapsed / revDur) : 0,
+          downed ? downed.respawnRemaining : 0,
+          Boolean(downed && downed.reviverId !== null),
+        );
+      } else {
+        client.player.setDownedReviveVisual(false, 0, 0, false);
+      }
+
       if (client.player.isAlive()) {
         client.petalSystem.view.visible = true;
+        const clientReviveAnim = this.getHostReviveAnimForReviver(client.id);
         const cpx = client.player.position.x;
         const cpy = client.player.position.y;
         const clientNearby = this.deps.enemySystem.queryEnemiesInAABB(
@@ -1230,12 +1345,15 @@ export class MultiplayerManager {
           pixelsPerWorldUnit,
           camX,
           camY,
+          clientReviveAnim,
         );
-        this.deps.combatSystem.update(
-          client.petalSystem,
-          this.deps.enemySystem,
-          client.id,
-        );
+        if (!clientReviveAnim) {
+          this.deps.combatSystem.update(
+            client.petalSystem,
+            this.deps.enemySystem,
+            client.id,
+          );
+        }
       } else {
         client.petalSystem.view.visible = false;
       }
@@ -1438,8 +1556,66 @@ export class MultiplayerManager {
       }
     }
 
+    // 4b. Smoothly advance client-side downed/revive timers between snapshots & map active revives
+    const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+    const clientReviveAnimByReviver = new Map<string, ReviveAnimationState>();
+    if (!this.deps.localPlayer.isAlive()) {
+      if (this.clientLocalReviverId !== null) {
+        this.clientLocalReviveProgress = Math.min(
+          1,
+          this.clientLocalReviveProgress + dt / revDur,
+        );
+        clientReviveAnimByReviver.set(this.clientLocalReviverId, {
+          targetX: this.deps.localPlayer.position.x,
+          targetY: this.deps.localPlayer.position.y,
+          targetRadius: this.deps.localPlayer.radius,
+          progress: this.clientLocalReviveProgress,
+        });
+      } else if (this.clientLocalRespawnRemaining > 0) {
+        this.clientLocalRespawnRemaining = Math.max(
+          0,
+          this.clientLocalRespawnRemaining - dt,
+        );
+      }
+      const localInParty = this.getCurrentLocalParty() !== null;
+      this.deps.localPlayer.setDownedReviveVisual(
+        this.clientLocalReviverId !== null || localInParty,
+        this.clientLocalReviveProgress,
+        this.clientLocalRespawnRemaining,
+        this.clientLocalReviverId !== null,
+      );
+    } else {
+      this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
+    }
+
+    for (const [downedId, netPlayer] of this.clientPlayers) {
+      if (downedId === this.localPlayerId) {
+        continue;
+      }
+      if (!netPlayer.alive && netPlayer.reviverId) {
+        const prevProg =
+          this.clientReviveProgressByDownedId.get(downedId) ??
+          (netPlayer.reviveProgress ?? 0);
+        const nextProg = Math.min(1, prevProg + dt / revDur);
+        this.clientReviveProgressByDownedId.set(downedId, nextProg);
+        const targetVisual = this.clientRemoteVisuals.get(downedId);
+        const targetX = targetVisual ? targetVisual.player.position.x : netPlayer.x;
+        const targetY = targetVisual ? targetVisual.player.position.y : netPlayer.y;
+        clientReviveAnimByReviver.set(netPlayer.reviverId, {
+          targetX,
+          targetY,
+          targetRadius: GAME_CONFIG.player.radius,
+          progress: nextProg,
+        });
+      } else {
+        this.clientReviveProgressByDownedId.delete(downedId);
+      }
+    }
+
     // 5. Smoothly interpolate & extrapolate local petals at native 60-144 FPS around localPlayer
     const selfSnapshot = this.clientPlayers.get(this.localPlayerId);
+    const localClientReviveAnim =
+      clientReviveAnimByReviver.get(this.localPlayerId) ?? null;
     if (selfSnapshot && this.hasReceivedFirstSnapshot) {
       if (this.deps.localPlayer.isAlive()) {
         this.deps.localPetalSystem.syncFromHostPetals(
@@ -1456,6 +1632,7 @@ export class MultiplayerManager {
           pixelsPerWorldUnit,
           dt,
           this.clientLastSnapshotTick,
+          localClientReviveAnim,
         );
       }
     } else {
@@ -1468,13 +1645,14 @@ export class MultiplayerManager {
         pixelsPerWorldUnit,
         camX,
         camY,
+        localClientReviveAnim,
       );
     }
 
     const renderServerTimeMs = this.clientClockSync.getRenderTimeMs(nowMs);
 
     // 6. Hermite-interpolate remote players (Host timeline + 1-hop PeerMesh fast path)
-    for (const visual of this.clientRemoteVisuals.values()) {
+    for (const [remoteId, visual] of this.clientRemoteVisuals) {
       visual.updateAndRender(
         camX,
         camY,
@@ -1484,6 +1662,7 @@ export class MultiplayerManager {
         dt,
         renderServerTimeMs,
         nowMs,
+        clientReviveAnimByReviver.get(remoteId) ?? null,
       );
     }
 
@@ -1899,6 +2078,12 @@ export class MultiplayerManager {
         client.player.respawn(0, 0);
         resolveCircleMapCollision(client.player.position, client.player.radius);
         client.petalSystem.resetTransientStates();
+        this.hostDownedStates.delete(client.id);
+        for (const [reviverId, targetId] of this.hostReviveTargetByReviver) {
+          if (targetId === client.id) {
+            this.hostReviveTargetByReviver.delete(reviverId);
+          }
+        }
         break;
 
       case 'PARTY_CREATE':
@@ -1941,6 +2126,13 @@ export class MultiplayerManager {
       return;
     }
     this.hostClients.delete(clientId);
+    this.hostDownedStates.delete(clientId);
+    this.hostReviveTargetByReviver.delete(clientId);
+    for (const [reviverId, targetId] of this.hostReviveTargetByReviver) {
+      if (targetId === clientId) {
+        this.hostReviveTargetByReviver.delete(reviverId);
+      }
+    }
     this.hostPendingInvites.delete(clientId);
     this.hostTopologyPlanner.removeClient(clientId);
     client.rtcOverlay?.destroy();
@@ -2374,7 +2566,179 @@ export class MultiplayerManager {
     }
   }
 
+  private updateHostDownedAndRevive(deltaTime: number): void {
+    const dt = Math.max(0, deltaTime);
+    const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+    const respawnCd = GAME_CONFIG.player.respawnCooldown;
+    const touchPad = GAME_CONFIG.player.reviveTouchPadding;
+
+    interface HostParticipant {
+      id: string;
+      name: string;
+      player: Player;
+      petalSystem: PetalSystem;
+      partyId: string | null;
+    }
+
+    const all: HostParticipant[] = [
+      {
+        id: this.localPlayerId,
+        name: this.playerName,
+        player: this.deps.localPlayer,
+        petalSystem: this.deps.localPetalSystem,
+        partyId: this.getHostPlayerPartyId(this.localPlayerId),
+      },
+    ];
+    for (const c of this.hostClients.values()) {
+      all.push({
+        id: c.id,
+        name: c.name,
+        player: c.player,
+        petalSystem: c.petalSystem,
+        partyId: this.getHostPlayerPartyId(c.id),
+      });
+    }
+
+    const byId = new Map<string, HostParticipant>();
+    for (const entry of all) {
+      byId.set(entry.id, entry);
+      if (entry.player.isAlive()) {
+        this.hostDownedStates.delete(entry.id);
+      } else if (!this.hostDownedStates.has(entry.id)) {
+        this.hostDownedStates.set(entry.id, {
+          respawnRemaining: respawnCd,
+          reviveElapsed: 0,
+          reviverId: null,
+        });
+      }
+    }
+
+    this.hostReviveTargetByReviver.clear();
+
+    const isTouching = (a: Player, b: Player): boolean => {
+      const dx = a.position.x - b.position.x;
+      const dy = a.position.y - b.position.y;
+      const maxDist = a.radius + b.radius + touchPad;
+      return dx * dx + dy * dy <= maxDist * maxDist;
+    };
+
+    for (const [deadId, state] of Array.from(this.hostDownedStates.entries())) {
+      const deadEntry = byId.get(deadId);
+      if (!deadEntry || deadEntry.player.isAlive()) {
+        this.hostDownedStates.delete(deadId);
+        continue;
+      }
+
+      // Find an alive party teammate touching this downed player
+      let reviver: HostParticipant | null = null;
+      if (deadEntry.partyId !== null) {
+        if (state.reviverId) {
+          const prev = byId.get(state.reviverId);
+          if (
+            prev &&
+            prev.id !== deadId &&
+            prev.player.isAlive() &&
+            prev.partyId === deadEntry.partyId &&
+            !this.hostReviveTargetByReviver.has(prev.id) &&
+            isTouching(prev.player, deadEntry.player)
+          ) {
+            reviver = prev;
+          }
+        }
+        if (!reviver) {
+          for (const candidate of all) {
+            if (
+              candidate.id === deadId ||
+              !candidate.player.isAlive() ||
+              candidate.partyId !== deadEntry.partyId ||
+              this.hostReviveTargetByReviver.has(candidate.id)
+            ) {
+              continue;
+            }
+            if (isTouching(candidate.player, deadEntry.player)) {
+              reviver = candidate;
+              break;
+            }
+          }
+        }
+      }
+
+      if (reviver) {
+        state.reviverId = reviver.id;
+        this.hostReviveTargetByReviver.set(reviver.id, deadId);
+        // Respawn cooldown pauses while being revived
+        state.reviveElapsed += dt;
+        if (state.reviveElapsed >= revDur) {
+          // Revive completed in place!
+          const rx = deadEntry.player.position.x;
+          const ry = deadEntry.player.position.y;
+          deadEntry.player.respawn(rx, ry);
+          resolveCircleMapCollision(deadEntry.player.position, deadEntry.player.radius);
+          deadEntry.petalSystem.resetTransientStates();
+          this.hostDownedStates.delete(deadId);
+          this.hostReviveTargetByReviver.delete(reviver.id);
+          if (deadId === this.localPlayerId) {
+            this.deps.enemySystem.clearContactCooldowns();
+            this.deps.onForceRespawnReset?.();
+          }
+          this.sendToastToHostPlayerOrClient(
+            deadId,
+            `Revived by ${reviver.name}!`,
+            'success',
+          );
+          this.sendToastToHostPlayerOrClient(
+            reviver.id,
+            `You revived ${deadEntry.name}!`,
+            'success',
+          );
+        }
+      } else {
+        state.reviverId = null;
+        state.reviveElapsed = 0;
+        state.respawnRemaining = Math.max(0, state.respawnRemaining - dt);
+        if (state.respawnRemaining <= 0) {
+          // 10s respawn cooldown expired -> auto-respawn at spawn
+          deadEntry.player.respawn(0, 0);
+          resolveCircleMapCollision(deadEntry.player.position, deadEntry.player.radius);
+          deadEntry.petalSystem.resetTransientStates();
+          this.hostDownedStates.delete(deadId);
+          if (deadId === this.localPlayerId) {
+            this.deps.enemySystem.clearContactCooldowns();
+            this.deps.onForceRespawnReset?.();
+          }
+        }
+      }
+    }
+  }
+
+  private getHostReviveAnimForReviver(reviverId: string): ReviveAnimationState | null {
+    const targetId = this.hostReviveTargetByReviver.get(reviverId);
+    if (!targetId) {
+      return null;
+    }
+    const state = this.hostDownedStates.get(targetId);
+    if (!state) {
+      return null;
+    }
+    const targetPlayer =
+      targetId === this.localPlayerId
+        ? this.deps.localPlayer
+        : this.hostClients.get(targetId)?.player;
+    if (!targetPlayer) {
+      return null;
+    }
+    const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+    return {
+      targetX: targetPlayer.position.x,
+      targetY: targetPlayer.position.y,
+      targetRadius: targetPlayer.radius,
+      progress: Math.min(1, state.reviveElapsed / revDur),
+    };
+  }
+
   private buildAllNetPlayerStates(): NetPlayerState[] {
+    const revDur = Math.max(0.1, GAME_CONFIG.player.reviveDuration);
+    const localDowned = this.hostDownedStates.get(this.localPlayerId);
     const out: NetPlayerState[] = [
       {
         id: this.localPlayerId,
@@ -2394,10 +2758,18 @@ export class MultiplayerManager {
         isHost: true,
         orbitAngle: this.deps.localPetalSystem.getOrbitAngle(),
         petals: this.deps.localPetalSystem.getPetalNetStates(),
+        ...(!this.deps.localPlayer.isAlive() && localDowned
+          ? {
+              respawnRemaining: localDowned.respawnRemaining,
+              reviveProgress: Math.min(1, localDowned.reviveElapsed / revDur),
+              reviverId: localDowned.reviverId,
+            }
+          : {}),
       },
     ];
 
     for (const c of this.hostClients.values()) {
+      const downed = this.hostDownedStates.get(c.id);
       out.push({
         id: c.id,
         name: c.name,
@@ -2416,6 +2788,13 @@ export class MultiplayerManager {
         isHost: false,
         orbitAngle: c.petalSystem.getOrbitAngle(),
         petals: c.petalSystem.getPetalNetStates(),
+        ...(!c.player.isAlive() && downed
+          ? {
+              respawnRemaining: downed.respawnRemaining,
+              reviveProgress: Math.min(1, downed.reviveElapsed / revDur),
+              reviverId: downed.reviverId,
+            }
+          : {}),
       });
     }
 
@@ -3146,8 +3525,19 @@ export class MultiplayerManager {
 
         const wasDead = !lp.isAlive();
         lp.applyAuthoritativeHealth(p.hp, p.alive, p.hitFlash);
+        if (!p.alive) {
+          this.clientLocalRespawnRemaining =
+            p.respawnRemaining ?? this.clientLocalRespawnRemaining;
+          this.clientLocalReviveProgress = p.reviveProgress ?? 0;
+          this.clientLocalReviverId = p.reviverId ?? null;
+        } else {
+          this.clientLocalRespawnRemaining = 0;
+          this.clientLocalReviveProgress = 0;
+          this.clientLocalReviverId = null;
+        }
         if (wasDead && p.alive) {
           lp.setDefeatedVisual(false);
+          lp.setDownedReviveVisual(false, 0, 0, false);
           this.pendingReconcileX = 0;
           this.pendingReconcileY = 0;
           this.deps.onForceRespawnReset?.();
@@ -3174,6 +3564,11 @@ export class MultiplayerManager {
         this.remotePetalsLayer.addChild(visual.petalContainer);
       }
       visual.applySnapshot(p, isPartyMember, isPartyLeader, serverTimeMs);
+      if (!p.alive && p.reviverId) {
+        this.clientReviveProgressByDownedId.set(p.id, p.reviveProgress ?? 0);
+      } else {
+        this.clientReviveProgressByDownedId.delete(p.id);
+      }
     }
 
     if (scope !== 'self-only') {
@@ -3356,6 +3751,12 @@ export class MultiplayerManager {
       client.petalSystem.destroy();
     }
     this.hostClients.clear();
+    this.hostDownedStates.clear();
+    this.hostReviveTargetByReviver.clear();
+    this.clientReviveProgressByDownedId.clear();
+    this.clientLocalRespawnRemaining = 0;
+    this.clientLocalReviveProgress = 0;
+    this.clientLocalReviverId = null;
     this.hostTopologyPlanner.clear();
     this.hostRoutingPlan = {
       bridgeHelperByClient: new Map(),
@@ -3401,6 +3802,11 @@ export class MultiplayerManager {
     this.clientRemoteVisuals.clear();
     this.clientPlayers.clear();
     this.clientPlayerMeta.clear();
+    this.clientReviveProgressByDownedId.clear();
+    this.clientLocalRespawnRemaining = 0;
+    this.clientLocalReviveProgress = 0;
+    this.clientLocalReviverId = null;
+    this.deps.localPlayer.setDownedReviveVisual(false, 0, 0, false);
     this.clientBinaryDecoder.clear();
     this.clientClockSync.reset();
     this.clientPredHistory.length = 0;

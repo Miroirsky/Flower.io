@@ -60,6 +60,9 @@ import {
   PLAYER_OUTLINE_WIDTH,
   PLAYER_REGEN_DELAY,
   PLAYER_REGEN_RATE,
+  PLAYER_RESPAWN_COOLDOWN,
+  PLAYER_REVIVE_DURATION,
+  PLAYER_REVIVE_TOUCH_PADDING,
 } from '../../values/player';
 import {
   RARITY_STAR_LOOT_OPACITY,
@@ -119,6 +122,9 @@ export const GAME_CONFIG = {
     maxHp: PLAYER_MAX_HP,
     regenDelay: PLAYER_REGEN_DELAY,
     regenRate: PLAYER_REGEN_RATE,
+    respawnCooldown: PLAYER_RESPAWN_COOLDOWN,
+    reviveDuration: PLAYER_REVIVE_DURATION,
+    reviveTouchPadding: PLAYER_REVIVE_TOUCH_PADDING,
     collisionPunchDistance: PLAYER_COLLISION_PUNCH_DISTANCE,
     hitFlashDuration: PLAYER_HIT_FLASH_DURATION,
     bodyColor: hexToNumber(PLAYER_BODY_COLOR),

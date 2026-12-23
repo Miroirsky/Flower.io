@@ -695,12 +695,14 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
     const isDetailed = p.isDetailed !== false;
     const hitFlash100 = q100(p.hitFlash);
     const petalsChanged = playerPetalsChanged[i];
+    const hasDownedState = !p.alive;
     const pFlags =
       (p.alive ? 1 : 0) |
       (p.defeatedVisual ? 2 : 0) |
       (isDetailed ? 4 : 0) |
       (hitFlash100 > 0 ? 8 : 0) |
-      (petalsChanged ? 16 : 0);
+      (petalsChanged ? 16 : 0) |
+      (hasDownedState ? 32 : 0);
 
     const px100 = q100(p.x);
     const py100 = q100(p.y);
@@ -709,6 +711,11 @@ export function encodeBinarySnapshot(src: BinarySnapshotEncodeInput): {
     w.writeVarInt(px100);
     w.writeVarInt(py100);
     w.writeVarUint(Math.max(0, q10(p.hp)));
+    if (hasDownedState) {
+      w.writeVarUint(Math.max(0, q100(p.respawnRemaining ?? 0)));
+      w.writeVarUint(Math.max(0, Math.min(1000, q1000(p.reviveProgress ?? 0))));
+      w.writeString(p.reviverId ?? '');
+    }
 
     if (isDetailed) {
       w.writeVarInt(q100(p.vx));
@@ -920,12 +927,22 @@ export class ClientBinarySnapshotDecoder {
       const isDetailed = (pFlags & 4) !== 0;
       const hasHitFlash = (pFlags & 8) !== 0;
       const petalsChanged = (pFlags & 16) !== 0;
+      const hasDownedState = (pFlags & 32) !== 0;
 
       const px100 = r.readVarInt();
       const py100 = r.readVarInt();
       const x = px100 / 100;
       const y = py100 / 100;
       const hp = r.readVarUint() / 10;
+      let respawnRemaining = 0;
+      let reviveProgress = 0;
+      let reviverId: string | null = null;
+      if (hasDownedState) {
+        respawnRemaining = r.readVarUint() / 100;
+        reviveProgress = r.readVarUint() / 1000;
+        const rawReviver = r.readString();
+        reviverId = rawReviver.length > 0 ? rawReviver : null;
+      }
 
       const metaEntry = playerMeta.get(id);
       const prevPlayer = baseline?.playersById.get(id);
@@ -1001,6 +1018,9 @@ export class ClientBinarySnapshotDecoder {
         orbitAngle,
         petals,
         isDetailed,
+        ...(hasDownedState
+          ? { respawnRemaining, reviveProgress, reviverId }
+          : {}),
       };
       players[i] = nextPlayer;
       playersById.set(id, nextPlayer);

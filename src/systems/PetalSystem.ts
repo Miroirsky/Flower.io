@@ -54,6 +54,79 @@ export interface PetalSlotCooldownState {
   readonly cooldownTotal: number;
 }
 
+export interface ReviveAnimationState {
+  readonly targetX: number;
+  readonly targetY: number;
+  readonly targetRadius: number;
+  /** Revive completion progress in [0..1] over the revive duration. */
+  readonly progress: number;
+}
+
+export interface RevivePetalPose {
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly facingAngle: number;
+}
+
+/**
+ * Computes the deterministic world pose of petal `index` out of `count` during a party revive:
+ * petals orbit rapidly around the downed player, then one by one pull back briefly and stab
+ * inward into the downed player, remaining fixed until the revive completes.
+ */
+export function computeRevivePetalPose(
+  index: number,
+  count: number,
+  anim: ReviveAnimationState,
+): RevivePetalPose {
+  const safeCount = Math.max(1, count);
+  const progress = Math.max(0, Math.min(1, anim.progress));
+  const angleStep = (Math.PI * 2) / safeCount;
+  const stabWindowStart = 0.12;
+  const stabWindowSpan = 0.78;
+  const stabStart = stabWindowStart + (index / safeCount) * stabWindowSpan;
+  const stabDuration = Math.min(0.11, 0.72 / safeCount);
+
+  // Pick spin speed so that over stabWindowSpan, the ring completes an exact multiple of
+  // `safeCount` full turns: each petal's stab angle is continuous with the spin AND evenly spaced!
+  const turnsPerStep = Math.max(1, Math.round(7 / safeCount));
+  const totalSpinRad = (turnsPerStep * safeCount * Math.PI * 2) / stabWindowSpan;
+
+  const orbitR = anim.targetRadius + 1.05;
+  const windupR = orbitR + 0.3;
+  const stabbedR = anim.targetRadius + 0.08;
+
+  if (progress < stabStart) {
+    const angle = progress * totalSpinRad + index * angleStep;
+    return {
+      worldX: anim.targetX + Math.cos(angle) * orbitR,
+      worldY: anim.targetY + Math.sin(angle) * orbitR,
+      facingAngle: angle + Math.PI,
+    };
+  }
+
+  const fixedAngle = stabStart * totalSpinRad + index * angleStep;
+  const localT = stabDuration > 0
+    ? Math.max(0, Math.min(1, (progress - stabStart) / stabDuration))
+    : 1;
+
+  let r: number;
+  if (localT < 0.28) {
+    const u = localT / 0.28;
+    r = orbitR + (windupR - orbitR) * Math.sin(u * Math.PI * 0.5);
+  } else {
+    const u = (localT - 0.28) / 0.72;
+    const inv = 1 - u;
+    const eased = 1 - inv * inv * inv;
+    r = windupR + (stabbedR - windupR) * eased;
+  }
+
+  return {
+    worldX: anim.targetX + Math.cos(fixedAngle) * r,
+    worldY: anim.targetY + Math.sin(fixedAngle) * r,
+    facingAngle: fixedAngle + Math.PI,
+  };
+}
+
 export class PetalSystem {
   public readonly view: Container;
 
@@ -171,6 +244,7 @@ export class PetalSystem {
     pixelsPerWorldUnit: number,
     deltaTime: number,
     snapshotTick = 0,
+    reviveAnim: ReviveAnimationState | null = null,
   ): void {
     const dt = Math.max(deltaTime, 0);
     const { orbitRadius, rotationSpeedRadPerSec, respawnPopDuration } = GAME_CONFIG.petals;
@@ -274,8 +348,15 @@ export class PetalSystem {
       let renderWorldX = orbitWorldX;
       let renderWorldY = orbitWorldY;
       let renderAngle = slotAngle;
+      let renderProgress = progress;
 
-      if (isLaunched) {
+      if (reviveAnim) {
+        const pose = computeRevivePetalPose(eqIdx, count, reviveAnim);
+        renderWorldX = pose.worldX;
+        renderWorldY = pose.worldY;
+        renderAngle = pose.facingAngle;
+        renderProgress = 1;
+      } else if (isLaunched) {
         const targetX = net.worldX;
         const targetY = net.worldY;
         const curX = petal.worldPosition.x;
@@ -302,9 +383,9 @@ export class PetalSystem {
         pixelsPerWorldUnit,
         renderAngle,
       );
-      const scale = (pixelsPerWorldUnit / 100) * progress;
+      const scale = (pixelsPerWorldUnit / 100) * renderProgress;
       petal.view.scale.set(scale);
-      petal.view.visible = net.alive || progress > 0.001;
+      petal.view.visible = Boolean(reviveAnim) || net.alive || progress > 0.001;
 
       cooldownStates[slotIdx] = {
         slotIndex: slotIdx,
@@ -333,6 +414,7 @@ export class PetalSystem {
     pixelsPerWorldUnit: number,
     cameraX: number = player.position.x,
     cameraY: number = player.position.y,
+    reviveAnim: ReviveAnimationState | null = null,
   ): void {
     this.hostCooldownOverrides = null;
     const { orbitRadius, rotationSpeedRadPerSec } = GAME_CONFIG.petals;
@@ -348,6 +430,26 @@ export class PetalSystem {
 
     const count = equippedPetals.length;
     if (count === 0) {
+      return;
+    }
+
+    if (reviveAnim) {
+      for (let i = 0; i < count; i++) {
+        const petal = equippedPetals[i];
+        petal.update(deltaTime);
+        const pose = computeRevivePetalPose(i, count, reviveAnim);
+        petal.setWorldPosition(pose.worldX, pose.worldY);
+        petal.syncVisuals(
+          cameraX,
+          cameraY,
+          centerX,
+          centerY,
+          pixelsPerWorldUnit,
+          pose.facingAngle,
+        );
+        petal.view.scale.set(pixelsPerWorldUnit / 100);
+        petal.view.visible = true;
+      }
       return;
     }
 

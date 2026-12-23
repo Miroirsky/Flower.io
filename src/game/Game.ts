@@ -51,7 +51,8 @@ export interface GameOptions {
   readonly saveStorageKey?: string;
 }
 
-const DEATH_TRANSITION_DURATION = 1.0;
+const DEATH_TRANSITION_DURATION = 0.45;
+const DEATH_BACKDROP_ALPHA = 0.45;
 
 export class Game {
   private readonly container: HTMLElement;
@@ -89,6 +90,7 @@ export class Game {
   private deathBackdrop: Graphics | null = null;
   private deathPhase: 'alive' | 'dying' | 'dead' = 'alive';
   private deathTransitionElapsed = 0;
+  private soloRespawnRemaining = 0;
   private gameLoop: GameLoop | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private unsubscribeConfig: (() => void) | null = null;
@@ -180,18 +182,18 @@ export class Game {
     this.deathBackdrop = new Graphics();
     this.deathBackdrop
       .rect(0, 0, this.viewportWidth, this.viewportHeight)
-      .fill({ color: 0x000000 });
+      .fill({ color: 0x000000, alpha: DEATH_BACKDROP_ALPHA });
     this.deathBackdrop.visible = false;
 
-    // Scene depth order: background -> grass -> loot -> enemies -> remote petals -> remote players -> arrow -> deathBackdrop -> petals -> player -> bush canopy overlay
+    // Scene depth order: background -> grass -> loot -> enemies -> deathBackdrop -> remote petals -> remote players -> arrow -> petals -> player -> bush canopy overlay
     this.app.stage.addChild(this.background.view);
     this.app.stage.addChild(this.grassLayer.view);
     this.app.stage.addChild(this.enemySystem.lootLayer);
     this.app.stage.addChild(this.enemySystem.enemyLayer);
+    this.app.stage.addChild(this.deathBackdrop);
     this.app.stage.addChild(this.multiplayerManager.remotePetalsLayer);
     this.app.stage.addChild(this.multiplayerManager.remotePlayersLayer);
     this.app.stage.addChild(this.directionArrow.view);
-    this.app.stage.addChild(this.deathBackdrop);
     this.app.stage.addChild(this.petalSystem.view);
     this.app.stage.addChild(this.player.view);
     this.app.stage.addChild(this.mapOverlay.view);
@@ -478,7 +480,7 @@ export class Game {
       this.deathBackdrop
         .clear()
         .rect(0, 0, this.viewportWidth, this.viewportHeight)
-        .fill({ color: 0x000000 });
+        .fill({ color: 0x000000, alpha: DEATH_BACKDROP_ALPHA });
     }
 
     if (this.player && this.inputManager) {
@@ -519,7 +521,7 @@ export class Game {
     const centerY = this.viewportHeight * 0.5;
     const mpMode = this.multiplayerManager?.getMode() ?? 'solo';
 
-    // Defeated state: keep defeated player (cross eyes) and dropped petals centered on black screen
+    // Defeated state: keep defeated player (cross eyes) and dropped petals centered over dimmed world
     if (this.deathPhase === 'dead') {
       if (mpMode === 'host' && this.multiplayerManager) {
         this.multiplayerManager.updateHostFrame(
@@ -546,13 +548,29 @@ export class Game {
           this.viewportHeight,
           this.pixelsPerWorldUnit,
         );
+      } else {
+        this.soloRespawnRemaining = Math.max(
+          0,
+          this.soloRespawnRemaining - Math.max(deltaTime, 0),
+        );
+        if (this.soloRespawnRemaining <= 0) {
+          this.handleRespawn();
+          return;
+        }
       }
+
+      // If Host auto-respawn or party revive brought us back to life during this frame, stop here
+      if (this.deathPhase !== 'dead') {
+        return;
+      }
+
+      this.syncDeathScreenStatus(mpMode);
       this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
       this.petalSystem.syncDefeatedPose(centerX, centerY, this.pixelsPerWorldUnit);
       return;
     }
 
-    // 1-second death transition: progressively blur and darken background until completely black
+    // Brief death transition: smoothly dim background into the downed state
     if (this.deathPhase === 'dying') {
       this.deathTransitionElapsed += Math.max(deltaTime, 0);
       const t = Math.min(1, this.deathTransitionElapsed / DEATH_TRANSITION_DURATION);
@@ -586,8 +604,18 @@ export class Game {
           this.viewportHeight,
           this.pixelsPerWorldUnit,
         );
+      } else {
+        this.soloRespawnRemaining = Math.max(
+          0,
+          this.soloRespawnRemaining - Math.max(deltaTime, 0),
+        );
       }
 
+      if (this.deathPhase !== 'dying') {
+        return;
+      }
+
+      this.syncDeathScreenStatus(mpMode);
       this.background.setCameraOffset(this.player.position.x, this.player.position.y);
       this.grassLayer?.update(
         this.player.position.x,
@@ -751,12 +779,35 @@ export class Game {
     );
   };
 
+  private syncDeathScreenStatus(mpMode: string): void {
+    if (!this.deathScreenUI) {
+      return;
+    }
+    if (
+      (mpMode === 'host' || mpMode === 'client') &&
+      this.multiplayerManager
+    ) {
+      const status = this.multiplayerManager.getLocalDownedStatus();
+      if (status) {
+        this.deathScreenUI.updateStatus(status);
+        return;
+      }
+    }
+    this.deathScreenUI.updateStatus({
+      respawnRemaining: this.soloRespawnRemaining,
+      reviveProgress: 0,
+      isBeingRevived: false,
+      reviverName: null,
+    });
+  }
+
   private beginDeathTransition(): void {
     if (this.deathPhase !== 'alive') {
       return;
     }
     this.deathPhase = 'dying';
     this.deathTransitionElapsed = 0;
+    this.soloRespawnRemaining = GAME_CONFIG.player.respawnCooldown;
     this.inventoryUI?.close();
     this.craftUI?.close();
     this.settingsUI?.close();
@@ -765,11 +816,13 @@ export class Game {
     this.petalTooltipUI?.hide();
     this.inputManager?.clearKeys();
     this.deathScreenUI?.setTransitionProgress(0);
+    this.syncDeathScreenStatus(this.multiplayerManager?.getMode() ?? 'solo');
   }
 
   private resetDeathStateToAlive(): void {
     this.deathPhase = 'alive';
     this.deathTransitionElapsed = 0;
+    this.soloRespawnRemaining = 0;
     this.deathScreenUI?.hide();
     if (this.deathBackdrop) {
       this.deathBackdrop.visible = false;
@@ -781,6 +834,7 @@ export class Game {
       this.directionArrow.view.visible = true;
     }
     this.player?.setDefeatedVisual(false);
+    this.player?.setDownedReviveVisual(false, 0, 0, false);
   }
 
   private handleRespawn(): void {

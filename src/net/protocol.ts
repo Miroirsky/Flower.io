@@ -122,6 +122,12 @@ export interface NetPlayerState {
   readonly petals: NetPetalState[];
   /** False when spatially culled (distant off-screen player: position/hp synced for minimap/HUD only). */
   readonly isDetailed?: boolean;
+  /** Seconds remaining before auto-respawn while dead (paused while being revived). */
+  readonly respawnRemaining?: number;
+  /** Revive completion progress [0..1] while a party teammate is reviving this player. */
+  readonly reviveProgress?: number;
+  /** Player ID of the party teammate currently reviving this player, if any. */
+  readonly reviverId?: string | null;
 }
 
 export interface NetEnemyState {
@@ -197,20 +203,38 @@ export type WirePetalTuple = readonly [
   facing100: number,
 ];
 
-export type WirePlayerTuple = readonly [
-  id: string,
-  x100: number,
-  y100: number,
-  vx100: number,
-  vy100: number,
-  lx100: number,
-  ly100: number,
-  hp10: number,
-  flags: number,
-  hitFlash100: number,
-  orbit100: number,
-  petals: WirePetalTuple[],
-];
+export type WirePlayerTuple =
+  | readonly [
+      id: string,
+      x100: number,
+      y100: number,
+      vx100: number,
+      vy100: number,
+      lx100: number,
+      ly100: number,
+      hp10: number,
+      flags: number,
+      hitFlash100: number,
+      orbit100: number,
+      petals: WirePetalTuple[],
+    ]
+  | readonly [
+      id: string,
+      x100: number,
+      y100: number,
+      vx100: number,
+      vy100: number,
+      lx100: number,
+      ly100: number,
+      hp10: number,
+      flags: number,
+      hitFlash100: number,
+      orbit100: number,
+      petals: WirePetalTuple[],
+      respawn100: number,
+      revive1000: number,
+      reviverId: string,
+    ];
 
 export type WireEnemyTuple =
   | readonly [
