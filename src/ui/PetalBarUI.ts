@@ -250,7 +250,7 @@ export class PetalBarUI {
 
       const iconWrap = document.createElement('div');
       iconWrap.className = 'petal-card-icon';
-      iconWrap.appendChild(createPetalIconSvg(item.petalId, 42));
+      iconWrap.appendChild(createPetalIconSvg(item.petalId, 42, item.rarity));
 
       const nameEl = document.createElement('span');
       nameEl.className = 'petal-slot-name outlined-text';

@@ -11,7 +11,6 @@ import { GrassLayer, preloadGrassTextures } from '../rendering/GrassLayer';
 import { MapOverlay } from '../rendering/MapOverlay';
 import { MapTileTexture } from '../rendering/MapTileTexture';
 import { preloadPetalSpriteTextures } from '../rendering/petalSprites';
-import { preloadRarityStarTexture } from '../rendering/rarityStar';
 import { CombatSystem } from '../systems/CombatSystem';
 import { CraftingSystem } from '../systems/CraftingSystem';
 import { EnemySystem } from '../systems/EnemySystem';
@@ -98,7 +97,6 @@ export class Game {
   public async init(): Promise<void> {
     applyUiTheme();
     await Promise.all([
-      preloadRarityStarTexture(),
       preloadGrassTextures(),
       preloadPetalSpriteTextures(),
     ]);

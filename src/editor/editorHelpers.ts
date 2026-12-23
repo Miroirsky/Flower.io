@@ -249,7 +249,7 @@ export function createPetalCardPreview(
   const iconWrap = document.createElement('div');
   iconWrap.className = 'petal-card-icon';
   if (def) {
-    iconWrap.appendChild(createPetalIconSvg(petalId, 36));
+    iconWrap.appendChild(createPetalIconSvg(petalId, 36, rarity));
   }
 
   const nameEl = document.createElement('span');

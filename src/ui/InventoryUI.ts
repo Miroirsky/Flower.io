@@ -274,7 +274,7 @@ export class InventoryUI {
 
           const iconWrap = document.createElement('div');
           iconWrap.className = 'petal-card-icon';
-          iconWrap.appendChild(createPetalIconSvg(entry.petalId, 38));
+          iconWrap.appendChild(createPetalIconSvg(entry.petalId, 38, entry.rarity));
 
           const nameEl = document.createElement('span');
           nameEl.className = 'petal-card-name outlined-text';

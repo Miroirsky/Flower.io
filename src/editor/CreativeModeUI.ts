@@ -1254,6 +1254,12 @@ export class CreativeModeUI {
               width: 0.44,
               height: 0.44,
             },
+            icon: {
+              size: 1.55,
+              offsetX: 0,
+              offsetY: 0,
+              rotation: 0,
+            },
             fillColor: '#66d9ff',
             outlineColor: '#2c8cb0',
             outlineWidth: 0.055,
@@ -1465,6 +1471,107 @@ export class CreativeModeUI {
       }),
     );
 
+    const iconCard = document.createElement('div');
+    iconCard.className = 'editor-card';
+    iconCard.appendChild(createSectionTitle(`Icon Appearance (${petal.name})`));
+
+    const previewRarity =
+      draft.rarities.items[this.selectedRarityId]
+        ? this.selectedRarityId
+        : draft.rarities.defaultRarity;
+
+    const iconPreviewRow = document.createElement('div');
+    iconPreviewRow.style.display = 'flex';
+    iconPreviewRow.style.alignItems = 'center';
+    iconPreviewRow.style.gap = '14px';
+    iconPreviewRow.style.marginBottom = '10px';
+
+    const iconPreviewSlot = document.createElement('div');
+    const renderIconPreview = () => {
+      iconPreviewSlot.replaceChildren(createPetalCardPreview(pid, previewRarity));
+    };
+    renderIconPreview();
+
+    const iconPreviewHint = document.createElement('div');
+    iconPreviewHint.className = 'editor-field-label outlined-text';
+    iconPreviewHint.style.opacity = '0.85';
+    iconPreviewHint.textContent =
+      'Applies to inventory cards, hotbar, crafting, tooltips, and world drops (including PetalBack).';
+
+    iconPreviewRow.append(iconPreviewSlot, iconPreviewHint);
+    iconCard.appendChild(iconPreviewRow);
+
+    const iconGrid = document.createElement('div');
+    iconGrid.className = 'editor-form-grid';
+
+    iconGrid.appendChild(
+      createNumberField({
+        label: 'Icon Size',
+        suffix: 'x',
+        value: petal.icon.size,
+        min: 0.1,
+        max: 5,
+        step: 0.05,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].icon.size = val;
+          });
+          renderIconPreview();
+        },
+      }),
+    );
+
+    iconGrid.appendChild(
+      createNumberField({
+        label: 'Icon Rotation',
+        suffix: '°',
+        value: petal.icon.rotation,
+        min: -360,
+        max: 360,
+        step: 1,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].icon.rotation = val;
+          });
+          renderIconPreview();
+        },
+      }),
+    );
+
+    iconGrid.appendChild(
+      createNumberField({
+        label: 'Icon Offset X',
+        value: petal.icon.offsetX,
+        min: -1,
+        max: 1,
+        step: 0.02,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].icon.offsetX = val;
+          });
+          renderIconPreview();
+        },
+      }),
+    );
+
+    iconGrid.appendChild(
+      createNumberField({
+        label: 'Icon Offset Y',
+        value: petal.icon.offsetY,
+        min: -1,
+        max: 1,
+        step: 0.02,
+        onChange: (val) => {
+          configStore.updateDraft((d) => {
+            if (d.petals[pid]) d.petals[pid].icon.offsetY = val;
+          });
+          renderIconPreview();
+        },
+      }),
+    );
+
+    iconCard.appendChild(iconGrid);
+
     const hitboxCard = document.createElement('div');
     hitboxCard.className = 'editor-card';
     hitboxCard.appendChild(createSectionTitle(`Collision Box Editor (${petal.name})`));
@@ -1481,7 +1588,7 @@ export class CreativeModeUI {
     });
     hitboxCard.appendChild(this.petalCollisionEditor.element);
 
-    this.contentArea.append(selectorBar, hitboxCard, card);
+    this.contentArea.append(selectorBar, iconCard, hitboxCard, card);
   }
 
   // =========================================================================

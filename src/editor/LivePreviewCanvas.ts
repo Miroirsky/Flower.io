@@ -9,7 +9,6 @@ import { Petal } from '../entities/Petal';
 import { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
 import { preloadPetalSpriteTextures } from '../rendering/petalSprites';
-import { preloadRarityStarTexture } from '../rendering/rarityStar';
 
 export type PreviewSceneSpec =
   | { kind: 'enemy'; enemyId: EnemyTypeId }
@@ -87,10 +86,7 @@ export class LivePreviewCanvas {
 
   private async boot(): Promise<void> {
     try {
-      await Promise.all([
-        preloadRarityStarTexture(),
-        preloadPetalSpriteTextures(),
-      ]);
+      await preloadPetalSpriteTextures();
       await this.app.init({
         width: this.width,
         height: this.height,

@@ -7,15 +7,11 @@ import {
 import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import {
+  getPetalBackSpriteTexture,
   getPetalSpriteTexture,
   hasPetalSpriteAsset,
   preloadPetalSpriteTextures,
 } from '../rendering/petalSprites';
-import {
-  computeRarityStarAnimation,
-  getRarityStarTexture,
-  preloadRarityStarTexture,
-} from '../rendering/rarityStar';
 import type { InventoryItem } from '../systems/InventoryManager';
 import type { Vec2 } from '../utils/math';
 
@@ -32,8 +28,7 @@ export class Petal {
   private destroyed = false;
   private cooldownRemaining = 0;
   private respawnAnimElapsed = 0;
-  private rarityStarSprite: Sprite | null = null;
-  private rarityStarBaseScale = 1;
+  private petalBackSprite: Sprite | null = null;
   private petalSprite: Sprite | null = null;
   private fallbackBody: Graphics | null = null;
   private collisionBoxDebug: Graphics | null = null;
@@ -46,16 +41,12 @@ export class Petal {
       Object.values(PETAL_DEFINITIONS)[0];
     this.view = new Container();
 
-    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
-    const outerRadius = this.definition.radius * s;
-
     if (hasPetalSpriteAsset(this.definition.id)) {
       this.attachPetalSprite();
     } else {
       this.createFallbackCircleBody();
     }
 
-    this.attachRarityStar(outerRadius);
     this.view.visible = false;
   }
 
@@ -82,7 +73,7 @@ export class Petal {
   private attachPetalSprite(): void {
     const tex = getPetalSpriteTexture(this.definition.id);
     if (tex) {
-      this.createPetalSprite(tex);
+      this.createPetalSprite(tex, getPetalBackSpriteTexture(this.definition.id));
       return;
     }
 
@@ -101,57 +92,42 @@ export class Petal {
         this.fallbackBody.destroy();
         this.fallbackBody = null;
       }
-      this.createPetalSprite(loaded);
+      this.createPetalSprite(loaded, getPetalBackSpriteTexture(this.definition.id));
     });
   }
 
-  private createPetalSprite(texture: Texture): void {
+  private createPetalSprite(texture: Texture, backTexture: Texture | null): void {
     const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    const initialRotation =
+      this.lastOrbitAngle +
+      Math.PI * 0.5 +
+      (this.definition.rotation * Math.PI) / 180;
+
+    if (backTexture) {
+      const rarityMeta = RARITY_META[this.item.rarity];
+      const backSprite = new Sprite(backTexture);
+      backSprite.anchor.set(0.5);
+      backSprite.tint = rarityMeta?.cardFillHex ?? 0xffffff;
+
+      const backMaxDim = Math.max(backTexture.width || 1, backTexture.height || 1);
+      const backScale = (this.definition.size * s) / backMaxDim;
+      backSprite.scale.set(backScale);
+      backSprite.rotation = initialRotation;
+
+      this.petalBackSprite = backSprite;
+      this.view.addChildAt(backSprite, 0);
+    }
+
     const sprite = new Sprite(texture);
     sprite.anchor.set(0.5);
 
     const texMaxDim = Math.max(texture.width || 1, texture.height || 1);
     const spriteScale = (this.definition.size * s) / texMaxDim;
     sprite.scale.set(spriteScale);
-    sprite.rotation =
-      this.lastOrbitAngle +
-      Math.PI * 0.5 +
-      (this.definition.rotation * Math.PI) / 180;
+    sprite.rotation = initialRotation;
 
     this.petalSprite = sprite;
     this.view.addChild(sprite);
-  }
-
-  private attachRarityStar(outerRadius: number): void {
-    const tex = getRarityStarTexture();
-    if (tex) {
-      this.createRarityStarSprite(tex, outerRadius);
-      return;
-    }
-
-    void preloadRarityStarTexture().then((loaded) => {
-      if (!loaded || this.destroyed || this.rarityStarSprite) {
-        return;
-      }
-      this.createRarityStarSprite(loaded, outerRadius);
-    });
-  }
-
-  private createRarityStarSprite(texture: Texture, outerRadius: number): void {
-    const rarityMeta = RARITY_META[this.item.rarity];
-    const sprite = new Sprite(texture);
-    sprite.anchor.set(0.5);
-    sprite.tint = rarityMeta?.cardFillHex ?? 0xffffff;
-    sprite.alpha = GAME_CONFIG.rarityStar.worldOpacity;
-
-    const texMaxDim = Math.max(texture.width || 1, texture.height || 1);
-    const targetDiameter =
-      outerRadius * 2 * GAME_CONFIG.rarityStar.worldSizeMultiplier;
-    this.rarityStarBaseScale = targetDiameter / texMaxDim;
-    sprite.scale.set(this.rarityStarBaseScale);
-
-    this.rarityStarSprite = sprite;
-    this.view.addChildAt(sprite, 0);
   }
 
   public isAlive(): boolean {
@@ -289,29 +265,27 @@ export class Petal {
     this.view.position.set(screenX, screenY);
     this.view.scale.set(scale);
 
+    const spriteRotation =
+      orbitAngle +
+      Math.PI * 0.5 +
+      (this.definition.rotation * Math.PI) / 180;
+
+    if (this.petalBackSprite) {
+      this.petalBackSprite.rotation = spriteRotation;
+    }
+
     if (this.petalSprite) {
-      this.petalSprite.rotation =
-        orbitAngle +
-        Math.PI * 0.5 +
-        (this.definition.rotation * Math.PI) / 180;
+      this.petalSprite.rotation = spriteRotation;
     }
 
     if (this.collisionBoxDebug) {
       this.collisionBoxDebug.rotation = orbitAngle + Math.PI * 0.5;
     }
-
-    if (this.rarityStarSprite) {
-      const { rotation, pulseScale } = computeRarityStarAnimation(
-        performance.now() * 0.001,
-      );
-      this.rarityStarSprite.rotation = rotation;
-      this.rarityStarSprite.scale.set(this.rarityStarBaseScale * pulseScale);
-    }
   }
 
   public destroy(): void {
     this.destroyed = true;
-    this.rarityStarSprite = null;
+    this.petalBackSprite = null;
     this.petalSprite = null;
     this.fallbackBody = null;
     this.collisionBoxDebug = null;

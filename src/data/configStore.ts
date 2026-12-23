@@ -119,6 +119,12 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
         width: raw.collisionBox.width,
         height: raw.collisionBox.height,
       },
+      icon: {
+        size: raw.icon.size,
+        offsetX: raw.icon.offsetX,
+        offsetY: raw.icon.offsetY,
+        rotation: raw.icon.rotation,
+      },
       fillColor: raw.fillColor,
       outlineColor: raw.outlineColor,
       outlineWidth: raw.outlineWidth,
@@ -291,6 +297,12 @@ export function sanitizeConfigSnapshot(
           width: 0.44,
           height: 0.44,
         },
+        icon: {
+          size: 1.55,
+          offsetX: 0,
+          offsetY: 0,
+          rotation: 0,
+        },
         fillColor: '#ffdf3b',
         outlineColor: '#cbb12d',
         outlineWidth: 0.055,
@@ -298,6 +310,7 @@ export function sanitizeConfigSnapshot(
         description: 'A newly discovered flower petal.',
       };
       const rawBox = isPlainObject(entry.collisionBox) ? entry.collisionBox : null;
+      const rawIcon = isPlainObject(entry.icon) ? entry.icon : null;
       petals[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
         damage: toFiniteNumber(entry.damage, def.damage, 0, 100000),
@@ -311,6 +324,12 @@ export function sanitizeConfigSnapshot(
           offsetY: toFiniteNumber(rawBox?.offsetY, def.collisionBox.offsetY, -5, 5),
           width: toFiniteNumber(rawBox?.width, def.collisionBox.width, 0.04, 6),
           height: toFiniteNumber(rawBox?.height, def.collisionBox.height, 0.04, 6),
+        },
+        icon: {
+          size: toFiniteNumber(rawIcon?.size, def.icon.size, 0.1, 5),
+          offsetX: toFiniteNumber(rawIcon?.offsetX, def.icon.offsetX, -1, 1),
+          offsetY: toFiniteNumber(rawIcon?.offsetY, def.icon.offsetY, -1, 1),
+          rotation: toFiniteNumber(rawIcon?.rotation, def.icon.rotation, -360, 360),
         },
         fillColor: toColorHex(entry.fillColor, def.fillColor),
         outlineColor: toColorHex(entry.outlineColor, def.outlineColor),

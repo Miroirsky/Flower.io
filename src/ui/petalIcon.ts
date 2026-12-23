@@ -1,5 +1,14 @@
 import type { EnemyDefinition } from '../data/enemies';
-import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
+import {
+  PETAL_DEFINITIONS,
+  type PetalIconTransform,
+  type PetalTypeId,
+} from '../data/petals';
+import { RARITY_META, type Rarity } from '../data/rarities';
+import {
+  getPetalBackSpriteUrl,
+  getPetalSpriteUrl,
+} from '../rendering/petalSprites';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -8,33 +17,62 @@ function numberToHexCss(num: number): string {
 }
 
 /**
- * Creates a crisp SVG icon for a petal card or HUD slot.
+ * Creates a sprite-based icon for a petal card, HUD slot, tooltip, or drop list,
+ * with the rarity-tinted PetalBack silhouette rendered behind the petal image.
  */
-export function createPetalIconSvg(petalId: PetalTypeId, sizePx = 38): SVGSVGElement {
+export function createPetalIconSvg(
+  petalId: PetalTypeId,
+  sizePx = 38,
+  rarity?: Rarity,
+  iconOverride?: Readonly<PetalIconTransform>,
+): HTMLDivElement {
   const def = PETAL_DEFINITIONS[petalId];
+  const icon: Readonly<PetalIconTransform> = iconOverride ??
+    def?.icon ?? {
+      size: 1.55,
+      offsetX: 0,
+      offsetY: 0,
+      rotation: 0,
+    };
 
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 64 64');
-  svg.setAttribute('width', String(sizePx));
-  svg.setAttribute('height', String(sizePx));
-  svg.setAttribute('aria-hidden', 'true');
-  svg.classList.add('petal-icon-svg');
+  const frontUrl = getPetalSpriteUrl(petalId) ?? getPetalSpriteUrl('daisy');
+  const backUrl = getPetalBackSpriteUrl(petalId) ?? getPetalBackSpriteUrl('daisy');
+  const rarityMeta = rarity ? RARITY_META[rarity] : undefined;
+  const backColor = rarityMeta?.cardBorder ?? '#c4c4c4';
 
-  // Outer dark outline ring + inner colored ball
-  const outer = document.createElementNS(SVG_NS, 'circle');
-  outer.setAttribute('cx', '32');
-  outer.setAttribute('cy', '32');
-  outer.setAttribute('r', '22');
-  outer.setAttribute('fill', def.outlineCss);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'petal-icon-sprite';
+  wrapper.style.width = `${sizePx}px`;
+  wrapper.style.height = `${sizePx}px`;
+  wrapper.setAttribute('aria-hidden', 'true');
 
-  const inner = document.createElementNS(SVG_NS, 'circle');
-  inner.setAttribute('cx', '32');
-  inner.setAttribute('cy', '32');
-  inner.setAttribute('r', '15.5');
-  inner.setAttribute('fill', def.fillCss);
+  const layer = document.createElement('div');
+  layer.className = 'petal-icon-layer';
+  const offsetXPct = icon.offsetX * 100;
+  const offsetYPct = icon.offsetY * 100;
+  layer.style.transform = `translate(calc(-50% + ${offsetXPct}%), calc(-50% + ${offsetYPct}%)) rotate(${icon.rotation}deg) scale(${icon.size})`;
 
-  svg.append(outer, inner);
-  return svg;
+  if (backUrl) {
+    const backEl = document.createElement('span');
+    backEl.className = 'petal-icon-back';
+    backEl.style.backgroundColor = backColor;
+    const maskValue = `url("${backUrl}")`;
+    backEl.style.maskImage = maskValue;
+    backEl.style.webkitMaskImage = maskValue;
+    layer.appendChild(backEl);
+  }
+
+  if (frontUrl) {
+    const img = document.createElement('img');
+    img.className = 'petal-icon-front';
+    img.src = frontUrl;
+    img.alt = '';
+    img.draggable = false;
+    layer.appendChild(img);
+  }
+
+  wrapper.appendChild(layer);
+  return wrapper;
 }
 
 /** Creates the white backpack/sack icon for the inventory toggle button. */

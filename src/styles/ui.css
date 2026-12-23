@@ -315,7 +315,51 @@ body.is-dragging-petal {
   pointer-events: none;
 }
 
+.petal-icon-sprite {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+}
+
+.petal-icon-layer {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  pointer-events: none;
+}
+
+.petal-icon-back {
+  position: absolute;
+  inset: 0;
+  display: block;
+  mask-size: contain;
+  -webkit-mask-size: contain;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-position: center;
+  pointer-events: none;
+}
+
+.petal-icon-front {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
 .petal-card-name {
+  position: relative;
+  z-index: 1;
   font-size: 12px;
   line-height: 1.05;
   -webkit-text-stroke: 3px #1e1e1e;
@@ -325,6 +369,7 @@ body.is-dragging-petal {
 
 .petal-card-qty {
   position: absolute;
+  z-index: 2;
   top: -11px;
   right: -9px;
   font-size: 16px;

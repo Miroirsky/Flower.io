@@ -308,7 +308,7 @@ export class DragDropController {
 
     const iconWrap = document.createElement('div');
     iconWrap.className = 'petal-card-icon';
-    iconWrap.appendChild(createPetalIconSvg(petalId, 38));
+    iconWrap.appendChild(createPetalIconSvg(petalId, 38, rarity));
 
     const nameEl = document.createElement('span');
     nameEl.className = 'petal-card-name outlined-text';

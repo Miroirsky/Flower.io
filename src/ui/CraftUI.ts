@@ -439,7 +439,7 @@ export class CraftUI {
 
       const iconWrap = document.createElement('div');
       iconWrap.className = 'petal-card-icon';
-      iconWrap.appendChild(createPetalIconSvg(slot.petalId, 32));
+      iconWrap.appendChild(createPetalIconSvg(slot.petalId, 32, slot.rarity));
 
       const nameEl = document.createElement('span');
       nameEl.className = 'craft-card-name outlined-text';
@@ -532,7 +532,7 @@ export class CraftUI {
 
         const iconWrap = document.createElement('div');
         iconWrap.className = 'petal-card-icon';
-        iconWrap.appendChild(createPetalIconSvg(entry.petalId, 32));
+        iconWrap.appendChild(createPetalIconSvg(entry.petalId, 32, entry.rarity));
 
         const nameEl = document.createElement('span');
         nameEl.className = 'craft-card-name outlined-text';

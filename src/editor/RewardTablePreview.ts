@@ -148,7 +148,7 @@ export class RewardTablePreview {
 
     const iconSize = this.variant === 'overview' ? 22 : 30;
     if (petalDef) {
-      tile.appendChild(createPetalIconSvg(reward.petalId, iconSize));
+      tile.appendChild(createPetalIconSvg(reward.petalId, iconSize, reward.rarity));
     }
 
     const qtyBadge = document.createElement('span');

@@ -165,7 +165,7 @@ export class PetalTooltipUI {
     this.root.style.backgroundColor = rarityMeta.cardFill;
     this.root.style.borderColor = rarityMeta.cardBorder;
 
-    this.iconSlot.replaceChildren(createPetalIconSvg(petalId, 34));
+    this.iconSlot.replaceChildren(createPetalIconSvg(petalId, 34, rarity));
     this.nameEl.textContent = def.name;
     this.rarityEl.textContent = rarityMeta.label;
     this.rarityEl.style.color = rarityMeta.textColor;

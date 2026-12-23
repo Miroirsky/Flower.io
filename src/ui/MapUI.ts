@@ -285,7 +285,7 @@ export class MapUI {
           iconBadge.style.backgroundColor = rarityMeta.cardFill;
           iconBadge.style.borderColor = rarityMeta.cardBorder;
         }
-        iconBadge.appendChild(createPetalIconSvg(drop.petalId, 24));
+        iconBadge.appendChild(createPetalIconSvg(drop.petalId, 24, drop.rarity));
 
         const info = document.createElement('div');
         info.className = 'map-drop-info';
@@ -419,7 +419,7 @@ export class MapUI {
           miniCard.style.backgroundColor = dropRarity.cardFill;
           miniCard.style.borderColor = dropRarity.cardBorder;
         }
-        miniCard.appendChild(createPetalIconSvg(drop.petalId, 16));
+        miniCard.appendChild(createPetalIconSvg(drop.petalId, 16, drop.rarity));
 
         const label = document.createElement('span');
         label.className = 'map-mob-tooltip-drop-label outlined-text';

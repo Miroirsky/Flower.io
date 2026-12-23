@@ -15,6 +15,17 @@ export interface PetalCollisionBox {
   height: number;
 }
 
+export interface PetalIconTransform {
+  /** Relative scale multiplier for the petal icon inside cards and loot tiles. */
+  size: number;
+  /** Horizontal offset as a fraction of the icon slot size (-1..1). */
+  offsetX: number;
+  /** Vertical offset as a fraction of the icon slot size (-1..1). */
+  offsetY: number;
+  /** Rotation angle in degrees for the petal icon. */
+  rotation: number;
+}
+
 export interface EditablePetalConfig {
   name: string;
   damage: number;
@@ -28,6 +39,8 @@ export interface EditablePetalConfig {
   size: number;
   /** Rectangular collision box in petal-local world units (rotates with the petal). */
   collisionBox: PetalCollisionBox;
+  /** Visual transform for inventory/UI/drop icons. */
+  icon: PetalIconTransform;
   fillColor: string;
   outlineColor: string;
   outlineWidth: number;
@@ -52,6 +65,8 @@ export interface PetalDefinition {
   readonly size: number;
   /** Rectangular collision box in petal-local world units (rotates with the petal). */
   readonly collisionBox: Readonly<PetalCollisionBox>;
+  /** Visual transform for inventory/UI/drop icons. */
+  readonly icon: Readonly<PetalIconTransform>;
   /** Fill color of the petal orb (PixiJS hex). */
   readonly fillColor: number;
   /** Outline color of the petal orb (PixiJS hex). */
@@ -89,6 +104,14 @@ function buildPetalDefinition(
         : defaultBoxSize,
   };
 
+  const rawIcon = raw.icon;
+  const icon: PetalIconTransform = {
+    size: Number.isFinite(rawIcon?.size) && rawIcon.size > 0 ? rawIcon.size : 1.55,
+    offsetX: Number.isFinite(rawIcon?.offsetX) ? rawIcon.offsetX : 0,
+    offsetY: Number.isFinite(rawIcon?.offsetY) ? rawIcon.offsetY : 0,
+    rotation: Number.isFinite(rawIcon?.rotation) ? rawIcon.rotation : 0,
+  };
+
   return {
     id,
     name: raw.name,
@@ -99,6 +122,7 @@ function buildPetalDefinition(
     offset: Number.isFinite(raw.offset) ? raw.offset : PETAL_ORBIT_RADIUS,
     size: Number.isFinite(raw.size) && raw.size > 0 ? raw.size : raw.radius * 2,
     collisionBox,
+    icon,
     fillColor: hexToNumber(raw.fillColor),
     outlineColor: hexToNumber(raw.outlineColor),
     fillCss: raw.fillColor,
