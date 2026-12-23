@@ -105,6 +105,15 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
 
   const petals: Record<string, EditablePetalConfig> = {};
   for (const [id, raw] of Object.entries(PETALS)) {
+    const rawWithSpecial = raw as typeof raw & {
+      special?: {
+        detectionRange?: number;
+        maxRange?: number;
+        chaseSpeed?: number;
+        launchTime?: number;
+        launchSize?: number;
+      };
+    };
     petals[id] = {
       name: raw.name,
       damage: raw.damage,
@@ -125,6 +134,13 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
         offsetY: raw.icon.offsetY,
         rotation: raw.icon.rotation,
       },
+      ...(rawWithSpecial.special
+        ? {
+            special: {
+              ...rawWithSpecial.special,
+            },
+          }
+        : {}),
       fillColor: raw.fillColor,
       outlineColor: raw.outlineColor,
       outlineWidth: raw.outlineWidth,
@@ -311,6 +327,68 @@ export function sanitizeConfigSnapshot(
       };
       const rawBox = isPlainObject(entry.collisionBox) ? entry.collisionBox : null;
       const rawIcon = isPlainObject(entry.icon) ? entry.icon : null;
+      const rawSpecial = isPlainObject(entry.special) ? entry.special : null;
+      const defSpecial = def.special;
+      const special =
+        rawSpecial || defSpecial
+          ? {
+              ...(rawSpecial?.detectionRange !== undefined ||
+              defSpecial?.detectionRange !== undefined
+                ? {
+                    detectionRange: toFiniteNumber(
+                      rawSpecial?.detectionRange,
+                      defSpecial?.detectionRange ?? 6,
+                      0,
+                      50,
+                    ),
+                  }
+                : {}),
+              ...(rawSpecial?.maxRange !== undefined ||
+              defSpecial?.maxRange !== undefined
+                ? {
+                    maxRange: toFiniteNumber(
+                      rawSpecial?.maxRange,
+                      defSpecial?.maxRange ?? 8,
+                      0,
+                      60,
+                    ),
+                  }
+                : {}),
+              ...(rawSpecial?.chaseSpeed !== undefined ||
+              defSpecial?.chaseSpeed !== undefined
+                ? {
+                    chaseSpeed: toFiniteNumber(
+                      rawSpecial?.chaseSpeed,
+                      defSpecial?.chaseSpeed ?? 12,
+                      0.1,
+                      100,
+                    ),
+                  }
+                : {}),
+              ...(rawSpecial?.launchTime !== undefined ||
+              defSpecial?.launchTime !== undefined
+                ? {
+                    launchTime: toFiniteNumber(
+                      rawSpecial?.launchTime,
+                      defSpecial?.launchTime ?? 0.18,
+                      0,
+                      10,
+                    ),
+                  }
+                : {}),
+              ...(rawSpecial?.launchSize !== undefined ||
+              defSpecial?.launchSize !== undefined
+                ? {
+                    launchSize: toFiniteNumber(
+                      rawSpecial?.launchSize,
+                      defSpecial?.launchSize ?? 0.45,
+                      0,
+                      10,
+                    ),
+                  }
+                : {}),
+            }
+          : undefined;
       petals[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
         damage: toFiniteNumber(entry.damage, def.damage, 0, 100000),
@@ -331,6 +409,7 @@ export function sanitizeConfigSnapshot(
           offsetY: toFiniteNumber(rawIcon?.offsetY, def.icon.offsetY, -1, 1),
           rotation: toFiniteNumber(rawIcon?.rotation, def.icon.rotation, -360, 360),
         },
+        ...(special && Object.keys(special).length > 0 ? { special } : {}),
         fillColor: toColorHex(entry.fillColor, def.fillColor),
         outlineColor: toColorHex(entry.outlineColor, def.outlineColor),
         outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.005, 1),

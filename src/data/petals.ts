@@ -26,6 +26,19 @@ export interface PetalIconTransform {
   rotation: number;
 }
 
+export interface PetalSpecialConfig {
+  /** Max distance (world units) from the player within which the petal detects enemies. */
+  detectionRange?: number;
+  /** Max distance (world units) the petal can travel away from the player while chasing. */
+  maxRange?: number;
+  /** Homing speed (world units/sec) when chasing a targeted enemy. */
+  chaseSpeed?: number;
+  /** Pull-back wind-up animation duration (seconds) before launching toward an enemy. */
+  launchTime?: number;
+  /** Pull-back retreat distance (world units) during the wind-up before launching. */
+  launchSize?: number;
+}
+
 export interface EditablePetalConfig {
   name: string;
   damage: number;
@@ -41,6 +54,8 @@ export interface EditablePetalConfig {
   collisionBox: PetalCollisionBox;
   /** Visual transform for inventory/UI/drop icons. */
   icon: PetalIconTransform;
+  /** Optional petal-specific special behavior settings (e.g. Daisy homing & launch). */
+  special?: PetalSpecialConfig;
   fillColor: string;
   outlineColor: string;
   outlineWidth: number;
@@ -67,6 +82,8 @@ export interface PetalDefinition {
   readonly collisionBox: Readonly<PetalCollisionBox>;
   /** Visual transform for inventory/UI/drop icons. */
   readonly icon: Readonly<PetalIconTransform>;
+  /** Optional petal-specific special behavior settings (e.g. Daisy homing & launch). */
+  readonly special?: Readonly<PetalSpecialConfig>;
   /** Fill color of the petal orb (PixiJS hex). */
   readonly fillColor: number;
   /** Outline color of the petal orb (PixiJS hex). */
@@ -112,6 +129,28 @@ function buildPetalDefinition(
     rotation: Number.isFinite(rawIcon?.rotation) ? rawIcon.rotation : 0,
   };
 
+  const rawSpecial = raw.special;
+  let special: PetalSpecialConfig | undefined;
+  if (rawSpecial) {
+    special = {
+      ...(Number.isFinite(rawSpecial.detectionRange)
+        ? { detectionRange: rawSpecial.detectionRange }
+        : {}),
+      ...(Number.isFinite(rawSpecial.maxRange)
+        ? { maxRange: rawSpecial.maxRange }
+        : {}),
+      ...(Number.isFinite(rawSpecial.chaseSpeed)
+        ? { chaseSpeed: rawSpecial.chaseSpeed }
+        : {}),
+      ...(Number.isFinite(rawSpecial.launchTime)
+        ? { launchTime: rawSpecial.launchTime }
+        : {}),
+      ...(Number.isFinite(rawSpecial.launchSize)
+        ? { launchSize: rawSpecial.launchSize }
+        : {}),
+    };
+  }
+
   return {
     id,
     name: raw.name,
@@ -123,6 +162,7 @@ function buildPetalDefinition(
     size: Number.isFinite(raw.size) && raw.size > 0 ? raw.size : raw.radius * 2,
     collisionBox,
     icon,
+    ...(special ? { special } : {}),
     fillColor: hexToNumber(raw.fillColor),
     outlineColor: hexToNumber(raw.outlineColor),
     fillCss: raw.fillColor,

@@ -150,6 +150,25 @@ export function generatePetalsTs(snapshot: GameConfigSnapshot): string {
     lines.push(`      offsetY: ${formatNum(p.icon.offsetY)},`);
     lines.push(`      rotation: ${formatNum(p.icon.rotation)},`);
     lines.push('    },');
+    if (p.special && Object.keys(p.special).length > 0) {
+      lines.push('    special: {');
+      if (p.special.detectionRange !== undefined) {
+        lines.push(`      detectionRange: ${formatNum(p.special.detectionRange)},`);
+      }
+      if (p.special.maxRange !== undefined) {
+        lines.push(`      maxRange: ${formatNum(p.special.maxRange)},`);
+      }
+      if (p.special.chaseSpeed !== undefined) {
+        lines.push(`      chaseSpeed: ${formatNum(p.special.chaseSpeed)},`);
+      }
+      if (p.special.launchTime !== undefined) {
+        lines.push(`      launchTime: ${formatNum(p.special.launchTime)},`);
+      }
+      if (p.special.launchSize !== undefined) {
+        lines.push(`      launchSize: ${formatNum(p.special.launchSize)},`);
+      }
+      lines.push('    },');
+    }
     lines.push(`    fillColor: '${escapeSingleQuotes(p.fillColor)}',`);
     lines.push(`    outlineColor: '${escapeSingleQuotes(p.outlineColor)}',`);
     lines.push(`    outlineWidth: ${formatNum(p.outlineWidth)},`);

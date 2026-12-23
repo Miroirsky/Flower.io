@@ -6,16 +6,31 @@ import { GAME_CONFIG } from '../game/config';
 import type { InventoryManager } from './InventoryManager';
 
 const DAISY_PETAL_ID = 'custom_petal';
-/** Max distance (world units) from the player within which Daisy detects and follows enemies. */
-const DAISY_DETECTION_RADIUS = 6;
-/** Max distance (world units) a Daisy can travel away from the player while following an enemy. */
-const DAISY_MAX_RANGE_FROM_PLAYER = 8;
-/** Homing speed (world units/sec) when a Daisy is following a targeted enemy. */
-const DAISY_CHASE_SPEED = 12.0;
+/** Default max distance (world units) from the player within which Daisy detects enemies. */
+const DAISY_DEFAULT_DETECTION_RADIUS = 6;
+/** Default max distance (world units) a Daisy can travel away from the player while chasing. */
+const DAISY_DEFAULT_MAX_RANGE = 8;
+/** Default homing speed (world units/sec) when a Daisy is following a targeted enemy. */
+const DAISY_DEFAULT_CHASE_SPEED = 12.0;
+/** Default pull-back wind-up duration (seconds) before Daisy launches toward a target. */
+const DAISY_DEFAULT_LAUNCH_TIME = 0.18;
+/** Default pull-back retreat distance (world units) before Daisy launches toward a target. */
+const DAISY_DEFAULT_LAUNCH_SIZE = 0.45;
 /** Exponential smoothing rate when returning to the normal orbit slot. */
 const DAISY_RETURN_SMOOTHING = 6.0;
 /** Exponential smoothing rate when turning Daisy toward a target or back to orbit. */
 const DAISY_ROTATION_SMOOTHING = 18.0;
+
+type DaisyLaunchPhase = 'idle' | 'windup' | 'chasing';
+
+interface DaisyLaunchState {
+  phase: DaisyLaunchPhase;
+  windupElapsed: number;
+  windupStartOffsetX: number;
+  windupStartOffsetY: number;
+  dirX: number;
+  dirY: number;
+}
 
 function normalizeAngleRad(angle: number): number {
   let a = (angle + Math.PI) % (Math.PI * 2);
@@ -44,6 +59,7 @@ export class PetalSystem {
   private readonly inventory: InventoryManager;
   private readonly slots: (Petal | null)[];
   private readonly daisyFacingAngles = new WeakMap<Petal, number>();
+  private readonly daisyLaunchStates = new WeakMap<Petal, DaisyLaunchState>();
   private readonly unsubscribeInventory: () => void;
   private orbitAngle = 0;
 
@@ -108,6 +124,7 @@ export class PetalSystem {
             player.position.y,
             orbitX,
             orbitY,
+            angle,
             spawnProgress,
             enemies,
             deltaTime,
@@ -132,6 +149,7 @@ export class PetalSystem {
           this.daisyFacingAngles.set(petal, facingAngle);
         } else {
           this.daisyFacingAngles.delete(petal);
+          this.daisyLaunchStates.delete(petal);
         }
       }
 
@@ -207,15 +225,23 @@ export class PetalSystem {
     playerY: number,
     orbitX: number,
     orbitY: number,
+    orbitAngle: number,
     spawnProgress: number,
     enemies: readonly Enemy[],
     deltaTime: number,
   ): { offsetX: number; offsetY: number; targetAngle: number | null } {
+    const special = petal.definition.special;
+    const detectionRadius = special?.detectionRange ?? DAISY_DEFAULT_DETECTION_RADIUS;
+    const maxRange = special?.maxRange ?? DAISY_DEFAULT_MAX_RANGE;
+    const chaseSpeed = special?.chaseSpeed ?? DAISY_DEFAULT_CHASE_SPEED;
+    const launchTime = Math.max(0, special?.launchTime ?? DAISY_DEFAULT_LAUNCH_TIME);
+    const launchSize = Math.max(0, special?.launchSize ?? DAISY_DEFAULT_LAUNCH_SIZE);
+
     const prevOffset = petal.getTargetOffset();
     const currentX = orbitX + prevOffset.x;
     const currentY = orbitY + prevOffset.y;
 
-    const detectionRadiusSq = DAISY_DETECTION_RADIUS * DAISY_DETECTION_RADIUS;
+    const detectionRadiusSq = detectionRadius * detectionRadius;
     let closestEnemy: Enemy | null = null;
     let closestDistSq = Infinity;
 
@@ -242,39 +268,107 @@ export class PetalSystem {
       }
     }
 
+    let state = this.daisyLaunchStates.get(petal);
+    if (!state) {
+      state = {
+        phase: 'idle',
+        windupElapsed: 0,
+        windupStartOffsetX: 0,
+        windupStartOffsetY: 0,
+        dirX: Math.cos(orbitAngle),
+        dirY: Math.sin(orbitAngle),
+      };
+      this.daisyLaunchStates.set(petal, state);
+    }
+
+    const dt = Math.max(deltaTime, 0);
     let nextOffsetX: number;
     let nextOffsetY: number;
     let targetAngle: number | null = null;
 
     if (closestEnemy) {
-      const dx = closestEnemy.position.x - currentX;
-      const dy = closestEnemy.position.y - currentY;
-      const dist = Math.hypot(dx, dy);
-      const speed = DAISY_CHASE_SPEED * (0.35 + 0.65 * spawnProgress);
-      const step = Math.min(dist, speed * Math.max(deltaTime, 0));
+      // Transition from idle into wind-up (or directly to chasing if launchTime/launchSize is 0)
+      if (state.phase === 'idle') {
+        const dx = closestEnemy.position.x - currentX;
+        const dy = closestEnemy.position.y - currentY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1e-4) {
+          state.dirX = dx / dist;
+          state.dirY = dy / dist;
+        } else {
+          state.dirX = Math.cos(orbitAngle);
+          state.dirY = Math.sin(orbitAngle);
+        }
 
-      let nextWorldX = currentX;
-      let nextWorldY = currentY;
-      if (dist > 1e-4) {
-        nextWorldX += (dx / dist) * step;
-        nextWorldY += (dy / dist) * step;
-        targetAngle = Math.atan2(dy, dx);
+        if (launchTime > 0 && launchSize > 0) {
+          state.phase = 'windup';
+          state.windupElapsed = 0;
+          state.windupStartOffsetX = prevOffset.x;
+          state.windupStartOffsetY = prevOffset.y;
+        } else {
+          state.phase = 'chasing';
+        }
       }
 
-      // Keep Daisy tethered within max range of the player
-      const fromPlayerX = nextWorldX - playerX;
-      const fromPlayerY = nextWorldY - playerY;
-      const distFromPlayer = Math.hypot(fromPlayerX, fromPlayerY);
-      if (distFromPlayer > DAISY_MAX_RANGE_FROM_PLAYER) {
-        const clampScale = DAISY_MAX_RANGE_FROM_PLAYER / distFromPlayer;
-        nextWorldX = playerX + fromPlayerX * clampScale;
-        nextWorldY = playerY + fromPlayerY * clampScale;
-      }
+      if (state.phase === 'windup') {
+        // Keep aiming at the target while pulling back from the wind-up origin
+        const anchorX = orbitX + state.windupStartOffsetX;
+        const anchorY = orbitY + state.windupStartOffsetY;
+        const aimDx = closestEnemy.position.x - anchorX;
+        const aimDy = closestEnemy.position.y - anchorY;
+        const aimDist = Math.hypot(aimDx, aimDy);
+        if (aimDist > 1e-4) {
+          state.dirX = aimDx / aimDist;
+          state.dirY = aimDy / aimDist;
+        }
 
-      nextOffsetX = nextWorldX - orbitX;
-      nextOffsetY = nextWorldY - orbitY;
+        state.windupElapsed += dt;
+        const t = launchTime > 0 ? Math.min(1, state.windupElapsed / launchTime) : 1;
+        const inv = 1 - t;
+        const eased = 1 - inv * inv * inv;
+        const retreat = launchSize * eased;
+
+        nextOffsetX = state.windupStartOffsetX - state.dirX * retreat;
+        nextOffsetY = state.windupStartOffsetY - state.dirY * retreat;
+        targetAngle = Math.atan2(state.dirY, state.dirX);
+
+        if (state.windupElapsed >= launchTime) {
+          state.phase = 'chasing';
+        }
+      } else {
+        // Chasing phase: launch/home toward the targeted enemy
+        const dx = closestEnemy.position.x - currentX;
+        const dy = closestEnemy.position.y - currentY;
+        const dist = Math.hypot(dx, dy);
+        const speed = chaseSpeed * (0.35 + 0.65 * spawnProgress);
+        const step = Math.min(dist, speed * dt);
+
+        let nextWorldX = currentX;
+        let nextWorldY = currentY;
+        if (dist > 1e-4) {
+          nextWorldX += (dx / dist) * step;
+          nextWorldY += (dy / dist) * step;
+          targetAngle = Math.atan2(dy, dx);
+        }
+
+        // Keep Daisy tethered within max range of the player
+        const fromPlayerX = nextWorldX - playerX;
+        const fromPlayerY = nextWorldY - playerY;
+        const distFromPlayer = Math.hypot(fromPlayerX, fromPlayerY);
+        if (distFromPlayer > maxRange && maxRange > 0) {
+          const clampScale = maxRange / distFromPlayer;
+          nextWorldX = playerX + fromPlayerX * clampScale;
+          nextWorldY = playerY + fromPlayerY * clampScale;
+        }
+
+        nextOffsetX = nextWorldX - orbitX;
+        nextOffsetY = nextWorldY - orbitY;
+      }
     } else {
-      const alpha = 1 - Math.exp(-DAISY_RETURN_SMOOTHING * Math.max(deltaTime, 0));
+      state.phase = 'idle';
+      state.windupElapsed = 0;
+
+      const alpha = 1 - Math.exp(-DAISY_RETURN_SMOOTHING * dt);
       nextOffsetX = prevOffset.x * (1 - alpha);
       nextOffsetY = prevOffset.y * (1 - alpha);
 

@@ -1588,7 +1588,127 @@ export class CreativeModeUI {
     });
     hitboxCard.appendChild(this.petalCollisionEditor.element);
 
-    this.contentArea.append(selectorBar, iconCard, hitboxCard, card);
+    const isDaisy =
+      pid.toLowerCase() === 'custom_petal' ||
+      pid.toLowerCase() === 'daisy' ||
+      petal.name.trim().toLowerCase() === 'daisy' ||
+      Boolean(petal.special);
+
+    const sections: HTMLElement[] = [selectorBar];
+
+    if (isDaisy) {
+      const specialCard = document.createElement('div');
+      specialCard.className = 'editor-card';
+      specialCard.appendChild(createSectionTitle(`Special Properties (${petal.name})`));
+
+      const specialGrid = document.createElement('div');
+      specialGrid.className = 'editor-form-grid';
+
+      const ensureSpecial = (d: GameConfigSnapshot) => {
+        if (!d.petals[pid]) return null;
+        if (!d.petals[pid].special) {
+          d.petals[pid].special = {
+            detectionRange: 6,
+            maxRange: 8,
+            chaseSpeed: 12,
+            launchTime: 0.18,
+            launchSize: 0.45,
+          };
+        }
+        return d.petals[pid].special;
+      };
+
+      specialGrid.appendChild(
+        createNumberField({
+          label: 'Detection Range',
+          suffix: 'wu',
+          value: petal.special?.detectionRange ?? 6,
+          min: 0,
+          max: 50,
+          step: 0.25,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              const s = ensureSpecial(d);
+              if (s) s.detectionRange = val;
+            });
+          },
+        }),
+      );
+
+      specialGrid.appendChild(
+        createNumberField({
+          label: 'Max Range',
+          suffix: 'wu',
+          value: petal.special?.maxRange ?? 8,
+          min: 0,
+          max: 60,
+          step: 0.25,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              const s = ensureSpecial(d);
+              if (s) s.maxRange = val;
+            });
+          },
+        }),
+      );
+
+      specialGrid.appendChild(
+        createNumberField({
+          label: 'Chase Speed',
+          suffix: 'wu/s',
+          value: petal.special?.chaseSpeed ?? 12,
+          min: 0.1,
+          max: 100,
+          step: 0.5,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              const s = ensureSpecial(d);
+              if (s) s.chaseSpeed = val;
+            });
+          },
+        }),
+      );
+
+      specialGrid.appendChild(
+        createNumberField({
+          label: 'Launch Time',
+          suffix: 's',
+          value: petal.special?.launchTime ?? 0.18,
+          min: 0,
+          max: 5,
+          step: 0.02,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              const s = ensureSpecial(d);
+              if (s) s.launchTime = val;
+            });
+          },
+        }),
+      );
+
+      specialGrid.appendChild(
+        createNumberField({
+          label: 'Launch Size',
+          suffix: 'wu',
+          value: petal.special?.launchSize ?? 0.45,
+          min: 0,
+          max: 5,
+          step: 0.05,
+          onChange: (val) => {
+            configStore.updateDraft((d) => {
+              const s = ensureSpecial(d);
+              if (s) s.launchSize = val;
+            });
+          },
+        }),
+      );
+
+      specialCard.appendChild(specialGrid);
+      sections.push(specialCard);
+    }
+
+    sections.push(iconCard, hitboxCard, card);
+    this.contentArea.append(...sections);
   }
 
   // =========================================================================
