@@ -31,6 +31,8 @@ const MAX_HOME_TILE_DISTANCE_WORLD = MAX_HOME_TILE_DISTANCE_TILES * MAP_TILE_SIZ
 /** Extra margin (world units) beyond the viewport for attaching/detaching enemy PixiJS views. */
 const VIEW_ATTACH_MARGIN_WORLD = 4;
 const VIEW_DETACH_MARGIN_WORLD = 8;
+/** Minimum seconds between repeated contact damage hits from the same enemy. */
+const CONTACT_DAMAGE_COOLDOWN = 0.25;
 
 export class EnemySystem {
   public readonly enemyLayer: Container;
@@ -43,6 +45,7 @@ export class EnemySystem {
     MAP_GRID_SIZE * MAP_GRID_SIZE,
   ).fill(null);
   private readonly lootDrops: LootDrop[] = [];
+  private readonly contactCooldowns = new Map<number, number>();
   private nextEnemyId = 1;
   private spawnTimer = 0;
 
@@ -84,6 +87,16 @@ export class EnemySystem {
       while (this.spawnTimer >= spawnAttemptInterval) {
         this.spawnTimer -= spawnAttemptInterval;
         this.runPerTileSpawnPass(players, halfViewW, halfViewH, spawnChance);
+      }
+    }
+
+    // Tick down per-enemy contact damage cooldowns
+    const dt = Math.max(deltaTime, 0);
+    for (const [enemyId, remaining] of this.contactCooldowns) {
+      if (remaining <= dt) {
+        this.contactCooldowns.delete(enemyId);
+      } else {
+        this.contactCooldowns.set(enemyId, remaining - dt);
       }
     }
 
@@ -269,10 +282,18 @@ export class EnemySystem {
     const playerInvMass = 1 / Math.max(0.01, player.radius * player.radius);
 
     for (let pass = 0; pass < 2; pass++) {
+      const passCount = this.enemies.length;
+      if (passCount === 0) {
+        break;
+      }
+
       // Build spatial hash for enemy-enemy collisions
       grid.clear();
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < passCount; i++) {
         const enemy = this.enemies[i];
+        if (!enemy.isAlive()) {
+          continue;
+        }
         const cx = Math.floor(enemy.position.x * invCellSize);
         const cy = Math.floor(enemy.position.y * invCellSize);
         const key = cellKey(cx, cy);
@@ -285,8 +306,11 @@ export class EnemySystem {
       }
 
       // 1. Enemy vs Enemy
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < passCount; i++) {
         const enemy = this.enemies[i];
+        if (!enemy.isAlive()) {
+          continue;
+        }
         const cx = Math.floor(enemy.position.x * invCellSize);
         const cy = Math.floor(enemy.position.y * invCellSize);
 
@@ -311,6 +335,7 @@ export class EnemySystem {
       const pCx = Math.floor(player.position.x * invCellSize);
       const pCy = Math.floor(player.position.y * invCellSize);
       let playerMoved = false;
+      const killedByCollision: Enemy[] = [];
 
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
@@ -320,6 +345,9 @@ export class EnemySystem {
           }
           for (let j = 0; j < bucket.length; j++) {
             const enemy = bucket[j];
+            if (!enemy.isAlive()) {
+              continue;
+            }
             const minDist = player.radius + enemy.radius;
             const dx = enemy.position.x - player.position.x;
             const dy = enemy.position.y - player.position.y;
@@ -355,12 +383,50 @@ export class EnemySystem {
             playerMoved = true;
 
             resolveCircleMapCollision(enemy.position, enemy.radius);
+
+            // Apply mutual collision damage and knockback once per contact cooldown
+            if (
+              player.isAlive() &&
+              enemy.isAlive() &&
+              !this.contactCooldowns.has(enemy.id)
+            ) {
+              this.contactCooldowns.set(enemy.id, CONTACT_DAMAGE_COOLDOWN);
+
+              const punchDistance = GAME_CONFIG.player.collisionPunchDistance;
+              const playerHpBefore = Math.max(0.01, player.getHp());
+              const enemyHpBefore = Math.max(0.01, enemy.getHp());
+
+              const damageToPlayer = enemy.definition.maxHp * 0.1;
+              const damageToEnemy = player.maxHp * 0.1;
+
+              const playerKnockback = Math.min(
+                (damageToPlayer / playerHpBefore) * punchDistance,
+                punchDistance * 4,
+              );
+              const enemyKnockback = Math.min(
+                (damageToEnemy / enemyHpBefore) * punchDistance,
+                punchDistance * 4,
+              );
+
+              player.applyKnockback(-nx * playerKnockback, -ny * playerKnockback);
+              enemy.applyKnockback(nx * enemyKnockback, ny * enemyKnockback);
+
+              player.takeDamage(damageToPlayer);
+              const enemyKilled = enemy.takeDamage(damageToEnemy);
+              if (enemyKilled) {
+                killedByCollision.push(enemy);
+              }
+            }
           }
         }
       }
 
       if (playerMoved) {
         resolveCircleMapCollision(player.position, player.radius);
+      }
+
+      for (const deadEnemy of killedByCollision) {
+        this.handleEnemyDeath(deadEnemy);
       }
     }
   }
@@ -436,6 +502,11 @@ export class EnemySystem {
         this.removeLootAt(i);
       }
     }
+  }
+
+  /** Clears all per-enemy contact damage cooldowns (e.g. on player respawn). */
+  public clearContactCooldowns(): void {
+    this.contactCooldowns.clear();
   }
 
   /** Removes all active enemies (useful for testing in Creative Mode). */
@@ -558,6 +629,7 @@ export class EnemySystem {
 
   private removeEnemyAt(index: number): void {
     const [enemy] = this.enemies.splice(index, 1);
+    this.contactCooldowns.delete(enemy.id);
     if (this.tileEnemies[enemy.homeTileIndex] === enemy) {
       this.tileEnemies[enemy.homeTileIndex] = null;
     }

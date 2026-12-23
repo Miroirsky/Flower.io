@@ -47,7 +47,7 @@ export class Petal {
       this.cooldownRemaining = this.definition.cooldown;
     }
 
-    if (hasPetalSpriteAsset(this.definition.id)) {
+    if (this.getSpriteLookupKey() !== null) {
       this.attachPetalSprite();
     } else {
       this.createFallbackCircleBody();
@@ -76,10 +76,26 @@ export class Petal {
     this.view.addChild(body);
   }
 
+  private getSpriteLookupKey(): string | null {
+    if (hasPetalSpriteAsset(this.definition.id)) {
+      return this.definition.id;
+    }
+    if (hasPetalSpriteAsset(this.definition.name)) {
+      return this.definition.name;
+    }
+    return null;
+  }
+
   private attachPetalSprite(): void {
-    const tex = getPetalSpriteTexture(this.definition.id);
+    const key = this.getSpriteLookupKey();
+    if (!key) {
+      this.createFallbackCircleBody();
+      return;
+    }
+
+    const tex = getPetalSpriteTexture(key);
     if (tex) {
-      this.createPetalSprite(tex, getPetalBackSpriteTexture(this.definition.id));
+      this.createPetalSprite(tex, getPetalBackSpriteTexture(key));
       return;
     }
 
@@ -89,7 +105,7 @@ export class Petal {
       if (this.destroyed || this.petalSprite) {
         return;
       }
-      const loaded = getPetalSpriteTexture(this.definition.id);
+      const loaded = getPetalSpriteTexture(key);
       if (!loaded) {
         return;
       }
@@ -98,7 +114,7 @@ export class Petal {
         this.fallbackBody.destroy();
         this.fallbackBody = null;
       }
-      this.createPetalSprite(loaded, getPetalBackSpriteTexture(this.definition.id));
+      this.createPetalSprite(loaded, getPetalBackSpriteTexture(key));
     });
   }
 
@@ -279,6 +295,33 @@ export class Petal {
 
     if (this.collisionBoxDebug) {
       this.collisionBoxDebug.rotation = orbitAngle + Math.PI * 0.5;
+    }
+  }
+
+  /** Renders this petal at full scale in a resting dropped pose around a defeated player. */
+  public syncDefeatedVisual(
+    screenX: number,
+    screenY: number,
+    pixelsPerWorldUnit: number,
+    restingAngle: number,
+  ): void {
+    this.view.visible = true;
+    this.view.position.set(screenX, screenY);
+    this.view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
+
+    const spriteRotation =
+      restingAngle +
+      Math.PI * 0.5 +
+      (this.definition.rotation * Math.PI) / 180;
+
+    if (this.petalBackSprite) {
+      this.petalBackSprite.rotation = spriteRotation;
+    }
+    if (this.petalSprite) {
+      this.petalSprite.rotation = spriteRotation;
+    }
+    if (this.collisionBoxDebug) {
+      this.collisionBoxDebug.visible = false;
     }
   }
 

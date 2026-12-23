@@ -165,6 +165,67 @@ export class PetalSystem {
     }
   }
 
+  /**
+   * Displays all equipped petals slightly farther away from the player as if dropped
+   * on the death screen, without consuming or removing anything from inventory.
+   */
+  public syncDefeatedPose(
+    centerX: number,
+    centerY: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    const equippedPetals: Petal[] = [];
+    for (const petal of this.slots) {
+      if (petal) {
+        equippedPetals.push(petal);
+      }
+    }
+
+    const count = equippedPetals.length;
+    if (count === 0) {
+      return;
+    }
+
+    const defaultOrbit = GAME_CONFIG.petals.orbitRadius;
+    const angleStep = (Math.PI * 2) / count;
+
+    for (let i = 0; i < count; i++) {
+      const petal = equippedPetals[i];
+      const baseAngle = this.orbitAngle + i * angleStep;
+      // Slight deterministic angular scatter so petals look naturally dropped around the player
+      const angleJitter = (((i * 37) % 11) - 5) * 0.045;
+      const droppedAngle = baseAngle + angleJitter;
+      const baseRadius = Number.isFinite(petal.definition.offset)
+        ? petal.definition.offset
+        : defaultOrbit;
+      const droppedRadius = baseRadius + 0.95 + ((i % 3) * 0.14);
+
+      const screenX =
+        centerX + Math.cos(droppedAngle) * droppedRadius * pixelsPerWorldUnit;
+      const screenY =
+        centerY + Math.sin(droppedAngle) * droppedRadius * pixelsPerWorldUnit;
+      const restingAngle = droppedAngle + (((i % 2 === 0 ? 1 : -1) * 0.35));
+
+      petal.syncDefeatedVisual(
+        screenX,
+        screenY,
+        pixelsPerWorldUnit,
+        restingAngle,
+      );
+    }
+  }
+
+  /** Resets transient petal chase offsets and angles (e.g. on player respawn). */
+  public resetTransientStates(): void {
+    for (const petal of this.slots) {
+      if (petal) {
+        petal.setTargetOffset(0, 0);
+        this.daisyFacingAngles.delete(petal);
+        this.daisyLaunchStates.delete(petal);
+      }
+    }
+  }
+
   /** Returns all currently active (alive) orbiting petals for collision checks. */
   public getActivePetals(): Petal[] {
     const active: Petal[] = [];

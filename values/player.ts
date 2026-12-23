@@ -1,6 +1,11 @@
 // Player appearance and movement settings (all distances in world units).
 
 export const PLAYER_DIAMETER = 1.0;
+export const PLAYER_MAX_HP = 10;
+export const PLAYER_REGEN_DELAY = 5.0;
+export const PLAYER_REGEN_RATE = 0.5;
+export const PLAYER_COLLISION_PUNCH_DISTANCE = 2.5;
+export const PLAYER_HIT_FLASH_DURATION = 0.14;
 export const PLAYER_BODY_COLOR = '#ffe763';
 export const PLAYER_OUTLINE_COLOR = '#a68923';
 export const PLAYER_OUTLINE_WIDTH = 0.086;

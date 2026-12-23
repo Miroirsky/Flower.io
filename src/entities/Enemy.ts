@@ -13,6 +13,7 @@ import { lerpColorNumber } from '../utils/color';
 import { clamp, type Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
+const KNOCKBACK_DAMPING = 12.0;
 const HP_BAR_MID_COLOR = 0xf0d83c;
 const HP_BAR_LOW_COLOR = 0xe8453c;
 
@@ -54,6 +55,7 @@ export class Enemy {
   private isWandering = false;
   private stateTimer = 0;
   private hitFlashTimer = 0;
+  private readonly knockbackVelocity: Vec2 = { x: 0, y: 0 };
 
   constructor(
     id: number,
@@ -142,6 +144,12 @@ export class Enemy {
     return this.hp;
   }
 
+  /** Adds a smooth knockback impulse whose integrated travel distance equals (dx, dy) in world units. */
+  public applyKnockback(dx: number, dy: number): void {
+    this.knockbackVelocity.x += dx * KNOCKBACK_DAMPING;
+    this.knockbackVelocity.y += dy * KNOCKBACK_DAMPING;
+  }
+
   /** Applies damage to this enemy. Returns true if this hit killed the enemy. */
   public takeDamage(amount: number): boolean {
     if (!this.alive || amount <= 0) {
@@ -179,6 +187,24 @@ export class Enemy {
         angleDiff * Math.min(1, deltaTime * GAME_CONFIG.enemies.turnSmoothing);
       this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
       this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
+    }
+
+    if (
+      Math.abs(this.knockbackVelocity.x) > 1e-4 ||
+      Math.abs(this.knockbackVelocity.y) > 1e-4
+    ) {
+      const dt = Math.max(deltaTime, 0);
+      const decay = Math.exp(-KNOCKBACK_DAMPING * dt);
+      const factor = (1 - decay) / KNOCKBACK_DAMPING;
+      this.position.x += this.knockbackVelocity.x * factor;
+      this.position.y += this.knockbackVelocity.y * factor;
+      this.knockbackVelocity.x *= decay;
+      this.knockbackVelocity.y *= decay;
+
+      if (Math.hypot(this.knockbackVelocity.x, this.knockbackVelocity.y) < 0.02) {
+        this.knockbackVelocity.x = 0;
+        this.knockbackVelocity.y = 0;
+      }
     }
 
     if (this.bodyContainer) {

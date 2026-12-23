@@ -50,14 +50,23 @@ function sanitizeSavedEntry(raw: unknown): SavedPetalEntry | null {
     return null;
   }
   const candidate = raw as { petalId?: unknown; rarity?: unknown };
-  if (typeof candidate.petalId !== 'string' || !isValidPetalId(candidate.petalId)) {
+  let resolvedPetalId =
+    typeof candidate.petalId === 'string' ? candidate.petalId : '';
+  if (
+    resolvedPetalId === 'custom_petal' &&
+    !isValidPetalId('custom_petal') &&
+    isValidPetalId('daisy')
+  ) {
+    resolvedPetalId = 'daisy';
+  }
+  if (!resolvedPetalId || !isValidPetalId(resolvedPetalId)) {
     return null;
   }
   const rarity: Rarity =
     typeof candidate.rarity === 'string' && isValidRarity(candidate.rarity)
       ? candidate.rarity
       : DEFAULT_PETAL_RARITY;
-  return { petalId: candidate.petalId, rarity };
+  return { petalId: resolvedPetalId, rarity };
 }
 
 export class SaveSystem {

@@ -294,11 +294,22 @@ export function sanitizeConfigSnapshot(
   // 2. Petals
   const rawPetals = isPlainObject(raw.petals) ? raw.petals : null;
   const petals: Record<string, EditablePetalConfig> = {};
+  let migratedCustomPetalToDaisy = false;
   if (rawPetals && Object.keys(rawPetals).length > 0) {
+    const hasExplicitDaisy = Object.prototype.hasOwnProperty.call(rawPetals, 'daisy');
     for (const [id, entry] of Object.entries(rawPetals)) {
       if (!isPlainObject(entry)) continue;
-      const safeId = id.trim();
+      let safeId = id.trim();
       if (!safeId) continue;
+      if (
+        safeId === 'custom_petal' &&
+        !hasExplicitDaisy &&
+        typeof entry.name === 'string' &&
+        entry.name.trim().toLowerCase() === 'daisy'
+      ) {
+        safeId = 'daisy';
+        migratedCustomPetalToDaisy = true;
+      }
       const def = base.petals[safeId] ?? {
         name: safeId,
         damage: 1,
@@ -471,10 +482,14 @@ export function sanitizeConfigSnapshot(
           if (Array.isArray(rawTable.rewards)) {
             for (const rawOpt of rawTable.rewards) {
               if (!isPlainObject(rawOpt)) continue;
+              const rawPetalId =
+                migratedCustomPetalToDaisy && rawOpt.petalId === 'custom_petal'
+                  ? 'daisy'
+                  : rawOpt.petalId;
               const petalId =
-                typeof rawOpt.petalId === 'string' &&
-                Object.prototype.hasOwnProperty.call(finalPetals, rawOpt.petalId)
-                  ? rawOpt.petalId
+                typeof rawPetalId === 'string' &&
+                Object.prototype.hasOwnProperty.call(finalPetals, rawPetalId)
+                  ? rawPetalId
                   : firstPetalId;
               const rarity =
                 typeof rawOpt.rarity === 'string' &&

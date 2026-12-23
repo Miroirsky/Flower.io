@@ -1,4 +1,4 @@
-import { Application } from 'pixi.js';
+import { Application, Graphics } from 'pixi.js';
 import { configStore } from '../data/configStore';
 import {
   isCircleOverlappingBush,
@@ -23,6 +23,7 @@ import { SaveSystem } from '../systems/SaveSystem';
 import { SettingsManager } from '../systems/SettingsManager';
 import { applyUiTheme } from '../ui/applyUiTheme';
 import { CraftUI } from '../ui/CraftUI';
+import { DeathScreenUI } from '../ui/DeathScreenUI';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { MapUI } from '../ui/MapUI';
@@ -47,6 +48,8 @@ export interface GameOptions {
   /** Optional override for the localStorage save key (used by Creative Mode to isolate saves). */
   readonly saveStorageKey?: string;
 }
+
+const DEATH_TRANSITION_DURATION = 1.0;
 
 export class Game {
   private readonly container: HTMLElement;
@@ -78,6 +81,10 @@ export class Game {
   private petalBarUI: PetalBarUI | null = null;
   private petalTooltipUI: PetalTooltipUI | null = null;
   private dragDropController: DragDropController | null = null;
+  private deathScreenUI: DeathScreenUI | null = null;
+  private deathBackdrop: Graphics | null = null;
+  private deathPhase: 'alive' | 'dying' | 'dead' = 'alive';
+  private deathTransitionElapsed = 0;
   private gameLoop: GameLoop | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private unsubscribeConfig: (() => void) | null = null;
@@ -156,12 +163,19 @@ export class Game {
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
 
-    // Scene depth order: background -> grass -> loot -> enemies -> arrow -> petals -> player -> bush canopy overlay
+    this.deathBackdrop = new Graphics();
+    this.deathBackdrop
+      .rect(0, 0, this.viewportWidth, this.viewportHeight)
+      .fill({ color: 0x000000 });
+    this.deathBackdrop.visible = false;
+
+    // Scene depth order: background -> grass -> loot -> enemies -> arrow -> deathBackdrop -> petals -> player -> bush canopy overlay
     this.app.stage.addChild(this.background.view);
     this.app.stage.addChild(this.grassLayer.view);
     this.app.stage.addChild(this.enemySystem.lootLayer);
     this.app.stage.addChild(this.enemySystem.enemyLayer);
     this.app.stage.addChild(this.directionArrow.view);
+    this.app.stage.addChild(this.deathBackdrop);
     this.app.stage.addChild(this.petalSystem.view);
     this.app.stage.addChild(this.player.view);
     this.app.stage.addChild(this.mapOverlay.view);
@@ -170,6 +184,10 @@ export class Game {
     this.hudLayer = document.createElement('div');
     this.hudLayer.className = 'hud-layer';
     this.container.appendChild(this.hudLayer);
+
+    this.deathScreenUI = new DeathScreenUI(this.hudLayer, {
+      onRespawn: () => this.handleRespawn(),
+    });
 
     this.petalTooltipUI = new PetalTooltipUI(this.hudLayer);
 
@@ -342,6 +360,8 @@ export class Game {
     this.resizeObserver = null;
     this.gameLoop?.destroy();
     this.dragDropController?.destroy();
+    this.deathScreenUI?.destroy();
+    this.deathBackdrop?.destroy();
     this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
     this.mapUI?.destroy();
@@ -417,6 +437,12 @@ export class Game {
       this.viewportHeight,
       this.pixelsPerWorldUnit,
     );
+    if (this.deathBackdrop) {
+      this.deathBackdrop
+        .clear()
+        .rect(0, 0, this.viewportWidth, this.viewportHeight)
+        .fill({ color: 0x000000 });
+    }
 
     if (this.player && this.inputManager) {
       if (!this.inputManager.hasPointerMoved()) {
@@ -454,6 +480,47 @@ export class Game {
 
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
+
+    // Defeated state: keep defeated player (cross eyes) and dropped petals centered on black screen
+    if (this.deathPhase === 'dead') {
+      this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
+      this.petalSystem.syncDefeatedPose(centerX, centerY, this.pixelsPerWorldUnit);
+      return;
+    }
+
+    // 1-second death transition: progressively blur and darken background until completely black
+    if (this.deathPhase === 'dying') {
+      this.deathTransitionElapsed += Math.max(deltaTime, 0);
+      const t = Math.min(1, this.deathTransitionElapsed / DEATH_TRANSITION_DURATION);
+      this.deathScreenUI?.setTransitionProgress(t);
+
+      this.player.updateEffects(deltaTime);
+      resolveCircleMapCollision(this.player.position, this.player.radius);
+      this.background.setCameraOffset(this.player.position.x, this.player.position.y);
+      this.grassLayer?.update(
+        this.player.position.x,
+        this.player.position.y,
+        this.viewportWidth,
+        this.viewportHeight,
+        this.pixelsPerWorldUnit,
+      );
+      this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
+
+      if (t >= 1) {
+        this.deathPhase = 'dead';
+        if (this.deathBackdrop) {
+          this.deathBackdrop.visible = true;
+        }
+        this.mapOverlay.view.visible = false;
+        this.directionArrow.view.visible = false;
+        this.player.setDefeatedVisual(true);
+        this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
+        this.petalSystem.syncDefeatedPose(centerX, centerY, this.pixelsPerWorldUnit);
+        this.deathScreenUI?.showDefeatedScreen();
+      }
+      return;
+    }
+
     const pointer = this.inputManager.getPointerPosition();
 
     // Convert cursor screen offset into world units (1 world unit = 1 player diameter)
@@ -481,6 +548,10 @@ export class Game {
       });
     }
 
+    // Apply player knockback & hit flash effects and enforce map collision
+    this.player.updateEffects(deltaTime);
+    resolveCircleMapCollision(this.player.position, this.player.radius);
+
     // Advance enemies and resolve enemy-enemy + enemy-player collisions before syncing camera/visuals
     this.enemySystem.updateSimulation(
       this.player,
@@ -489,6 +560,10 @@ export class Game {
       this.viewportHeight,
       this.pixelsPerWorldUnit,
     );
+
+    if (!this.player.isAlive()) {
+      this.beginDeathTransition();
+    }
 
     // Keep player centered on screen while moving the world underneath
     this.background.setCameraOffset(this.player.position.x, this.player.position.y);
@@ -517,7 +592,9 @@ export class Game {
       centerX,
       centerY,
       this.pixelsPerWorldUnit,
-      menuOpen || keyboardMovement ? { x: 0, y: 0 } : cursorWorldOffset,
+      menuOpen || keyboardMovement || !this.player.isAlive()
+        ? { x: 0, y: 0 }
+        : cursorWorldOffset,
       this.player.getSpeed(),
       effectiveMaxSpeed,
     );
@@ -531,7 +608,9 @@ export class Game {
       centerY,
       this.pixelsPerWorldUnit,
     );
-    this.combatSystem.update(this.petalSystem, this.enemySystem);
+    if (this.player.isAlive()) {
+      this.combatSystem.update(this.petalSystem, this.enemySystem);
+    }
     this.enemySystem.syncVisualsAndLoot(
       this.player,
       deltaTime,
@@ -542,6 +621,44 @@ export class Game {
     this.petalBarUI.updateCooldowns(this.petalSystem.getSlotCooldownStates());
     this.mapUI?.update(this.player.position.x, this.player.position.y);
   };
+
+  private beginDeathTransition(): void {
+    if (this.deathPhase !== 'alive') {
+      return;
+    }
+    this.deathPhase = 'dying';
+    this.deathTransitionElapsed = 0;
+    this.inventoryUI?.close();
+    this.craftUI?.close();
+    this.settingsUI?.close();
+    this.musicUI?.close();
+    this.petalTooltipUI?.hide();
+    this.inputManager?.clearKeys();
+    this.deathScreenUI?.setTransitionProgress(0);
+  }
+
+  private handleRespawn(): void {
+    if (!this.player) {
+      return;
+    }
+    this.deathPhase = 'alive';
+    this.deathTransitionElapsed = 0;
+    this.deathScreenUI?.hide();
+    if (this.deathBackdrop) {
+      this.deathBackdrop.visible = false;
+    }
+    if (this.mapOverlay) {
+      this.mapOverlay.view.visible = true;
+    }
+    if (this.directionArrow) {
+      this.directionArrow.view.visible = true;
+    }
+
+    this.player.respawn(0, 0);
+    resolveCircleMapCollision(this.player.position, this.player.radius);
+    this.petalSystem?.resetTransientStates();
+    this.enemySystem?.clearContactCooldowns();
+  }
 
   private isMenuOpen(): boolean {
     return (
