@@ -11,9 +11,26 @@ import type { Vec2 } from '../utils/math';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
 
+export type LootOwnerType = 'all' | 'player' | 'party';
+
+export interface LootDropMetadata {
+  readonly id?: number;
+  readonly ownerType?: LootOwnerType;
+  readonly ownerPlayerId?: string | null;
+  readonly ownerPartyId?: string | null;
+  readonly initialAge?: number;
+  readonly scatterVelocityZero?: boolean;
+}
+
+let nextAutoLootId = 1;
+
 export class LootDrop {
+  public readonly id: number;
   public readonly petalId: PetalTypeId;
   public readonly rarity: Rarity;
+  public readonly ownerType: LootOwnerType;
+  public readonly ownerPlayerId: string | null;
+  public readonly ownerPartyId: string | null;
   public readonly view: Container;
   public readonly position: Vec2;
 
@@ -28,22 +45,55 @@ export class LootDrop {
     x: number,
     y: number,
     scatterAngle: number,
+    meta: LootDropMetadata = {},
   ) {
+    this.id = meta.id ?? nextAutoLootId++;
     this.petalId = petalId;
     this.rarity = rarity;
+    this.ownerType = meta.ownerType ?? 'all';
+    this.ownerPlayerId = meta.ownerPlayerId ?? null;
+    this.ownerPartyId = meta.ownerPartyId ?? null;
     this.position = { x, y };
+    this.age = meta.initialAge ?? 0;
 
-    const { scatterSpeedMin, scatterSpeedMax } = GAME_CONFIG.loot;
-    const scatterSpeed =
-      scatterSpeedMin + Math.random() * (scatterSpeedMax - scatterSpeedMin);
-    this.velocity = {
-      x: Math.cos(scatterAngle) * scatterSpeed,
-      y: Math.sin(scatterAngle) * scatterSpeed,
-    };
+    if (meta.scatterVelocityZero) {
+      this.velocity = { x: 0, y: 0 };
+    } else {
+      const { scatterSpeedMin, scatterSpeedMax } = GAME_CONFIG.loot;
+      const scatterSpeed =
+        scatterSpeedMin + Math.random() * (scatterSpeedMax - scatterSpeedMin);
+      this.velocity = {
+        x: Math.cos(scatterAngle) * scatterSpeed,
+        y: Math.sin(scatterAngle) * scatterSpeed,
+      };
+    }
 
     this.view = new Container();
     this.view.visible = false;
     this.buildVisuals();
+  }
+
+  public getAge(): number {
+    return this.age;
+  }
+
+  public setAge(age: number): void {
+    this.age = age;
+  }
+
+  /** Smoothly interpolates client-side loot drop position from host snapshots. */
+  public applyNetworkPosition(x: number, y: number, age: number, deltaTime: number): void {
+    const dt = Math.max(deltaTime, 0);
+    const smooth = 1 - Math.exp(-18 * dt);
+    const distSq = (x - this.position.x) ** 2 + (y - this.position.y) ** 2;
+    if (distSq > 9) {
+      this.position.x = x;
+      this.position.y = y;
+    } else {
+      this.position.x += (x - this.position.x) * smooth;
+      this.position.y += (y - this.position.y) * smooth;
+    }
+    this.age = Math.max(this.age + dt, age);
   }
 
   public update(deltaTime: number): void {
@@ -105,6 +155,20 @@ export class LootDrop {
     const cornerRadius = half * 0.28;
 
     const tileBg = new Graphics();
+
+    // Subtle cyan glow halo for shared party loot drops
+    if (this.ownerType === 'party') {
+      const glowPad = half * 0.18;
+      tileBg
+        .roundRect(
+          -half - glowPad,
+          -half - glowPad,
+          size + glowPad * 2,
+          size + glowPad * 2,
+          cornerRadius * 1.2,
+        )
+        .fill({ color: 0x5ce1e6, alpha: 0.42 });
+    }
 
     // Mini rarity-colored square tile (matching florr.io dropped petal tiles)
     tileBg

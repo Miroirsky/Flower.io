@@ -1,4 +1,4 @@
-import { Container, Graphics } from 'pixi.js';
+import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { GAME_CONFIG } from '../game/config';
 import { lerpColorNumber } from '../utils/color';
 import { clamp, type Vec2 } from '../utils/math';
@@ -24,6 +24,8 @@ export class Player {
   private readonly eyesContainer: Container;
   private readonly deadEyesContainer: Container;
   private readonly hitOverlay: Graphics;
+  private readonly partyRing: Graphics;
+  private readonly nameText: Text;
   private readonly hpBarContainer: Container;
   private readonly hpBarFill: Graphics;
   /** Cursor offset from the player in world units. */
@@ -35,6 +37,9 @@ export class Player {
   private defeatedVisual = false;
   private hitFlashTimer = 0;
   private timeSinceLastDamage = 0;
+  private displayName = '';
+  private isPartyHighlighted = false;
+  private isPartyLeader = false;
 
   constructor(startWorldX = 0, startWorldY = 0) {
     const cfg = GAME_CONFIG.player;
@@ -48,6 +53,10 @@ export class Player {
     this.lookOffset = { x: 0, y: 0 };
 
     this.view = new Container();
+
+    // Subtle glowing ring shown around party teammates in multiplayer
+    this.partyRing = new Graphics();
+    this.partyRing.visible = false;
 
     const body = new Graphics();
     body
@@ -113,12 +122,30 @@ export class Player {
     this.hpBarContainer.addChild(barBg, this.hpBarFill);
     this.redrawHealthFill();
 
+    // Player name tag rendered above the flower in multiplayer
+    this.nameText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'Ubuntu, "Segoe UI", system-ui, sans-serif',
+        fontWeight: '700',
+        fontSize: 28,
+        fill: '#ffffff',
+        stroke: { color: '#1e1e1e', width: 6, join: 'round' },
+      }),
+      resolution: 2,
+    });
+    this.nameText.anchor.set(0.5, 1);
+    this.nameText.position.set(0, -(cfg.radius + 0.24) * s);
+    this.nameText.visible = false;
+
     this.view.addChild(
+      this.partyRing,
       body,
       this.hitOverlay,
       this.eyesContainer,
       this.deadEyesContainer,
       this.hpBarContainer,
+      this.nameText,
     );
   }
 
@@ -128,6 +155,79 @@ export class Player {
 
   public getHp(): number {
     return this.hp;
+  }
+
+  public getHitFlashTimer(): number {
+    return this.hitFlashTimer;
+  }
+
+  public isDefeatedVisual(): boolean {
+    return this.defeatedVisual;
+  }
+
+  public setDisplayName(name: string): void {
+    if (this.displayName === name) {
+      return;
+    }
+    this.displayName = name;
+    const prefix = this.isPartyLeader ? '★ ' : '';
+    this.nameText.text = name ? `${prefix}${name}` : '';
+    this.nameText.visible = name.length > 0 && !this.defeatedVisual;
+  }
+
+  public setPartyHighlight(isPartyMember: boolean, isLeader = false): void {
+    if (
+      this.isPartyHighlighted === isPartyMember &&
+      this.isPartyLeader === isLeader
+    ) {
+      return;
+    }
+    this.isPartyHighlighted = isPartyMember;
+    this.isPartyLeader = isLeader;
+
+    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
+    this.partyRing.clear();
+    if (isPartyMember) {
+      const ringColor = isLeader ? 0xffd54f : 0x5ce1e6;
+      this.partyRing
+        .circle(0, 0, (this.radius + 0.14) * s)
+        .stroke({ color: ringColor, width: 0.08 * s, alpha: 0.85 });
+      this.partyRing.visible = !this.defeatedVisual;
+    } else {
+      this.partyRing.visible = false;
+    }
+
+    const prefix = isLeader && this.displayName ? '★ ' : '';
+    this.nameText.text = this.displayName ? `${prefix}${this.displayName}` : '';
+    this.nameText.style.fill = isPartyMember
+      ? isLeader
+        ? '#ffe57f'
+        : '#9ef4ff'
+      : '#ffffff';
+  }
+
+  /** Applies authoritative HP, alive, and hit-flash state from a multiplayer host snapshot. */
+  public applyAuthoritativeHealth(
+    hp: number,
+    alive: boolean,
+    hitFlash: number,
+  ): void {
+    const clampedHp = clamp(hp, 0, this.maxHp);
+    const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
+    this.hp = clampedHp;
+    this.alive = alive;
+    if (hpChanged) {
+      this.redrawHealthFill();
+    }
+    if (hitFlash > this.hitFlashTimer) {
+      this.hitFlashTimer = hitFlash;
+    }
+    const flashDuration = GAME_CONFIG.player.hitFlashDuration;
+    this.hitOverlay.alpha =
+      flashDuration > 0 && this.hitFlashTimer > 0
+        ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
+        : 0;
+    this.hitOverlay.visible = this.hitFlashTimer > 0 && !this.defeatedVisual;
   }
 
   public getSpeed(): number {
@@ -185,6 +285,8 @@ export class Player {
     this.eyesContainer.visible = !defeated;
     this.deadEyesContainer.visible = defeated;
     this.hpBarContainer.visible = !defeated;
+    this.partyRing.visible = this.isPartyHighlighted && !defeated;
+    this.nameText.visible = this.displayName.length > 0 && !defeated;
     if (defeated) {
       this.hitFlashTimer = 0;
       this.hitOverlay.visible = false;

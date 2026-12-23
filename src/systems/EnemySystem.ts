@@ -22,8 +22,30 @@ import { Enemy } from '../entities/Enemy';
 import { LootDrop } from '../entities/LootDrop';
 import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
+import type { NetEnemyState, NetLootState } from '../net/protocol';
 import { clamp, distance } from '../utils/math';
 import type { InventoryManager } from './InventoryManager';
+
+export interface SimulationPlayerParticipant {
+  readonly id: string;
+  readonly player: Player;
+  readonly partyId: string | null;
+  readonly halfViewW: number;
+  readonly halfViewH: number;
+}
+
+export interface MultiplayerEnemyHooks {
+  readonly isMultiplayerHost: boolean;
+  readonly spawnRateMultiplier: number;
+  readonly localViewerId: string;
+  readonly localViewerPartyId: string | null;
+  readonly getPartyIdForPlayer: (playerId: string) => string | null;
+  readonly onLootCollected: (
+    drop: LootDrop,
+    collector: SimulationPlayerParticipant,
+  ) => void;
+  readonly onLootDespawned?: (dropIds: number[]) => void;
+}
 
 /** Maximum distance (in tiles) an enemy is allowed to wander from its home tile. */
 const MAX_HOME_TILE_DISTANCE_TILES = 3;
@@ -35,6 +57,8 @@ const VIEW_DETACH_MARGIN_WORLD = 8;
 const CONTACT_DAMAGE_COOLDOWN = 0.25;
 /** Delay (seconds) between consecutive disconnected chain segments dying in a cascade. */
 const CHAIN_CASCADE_DEATH_INTERVAL = 0.2;
+/** Maximum lifetime (seconds) for multiplayer ground loot before automatic cleanup. */
+const MULTIPLAYER_LOOT_MAX_AGE_SEC = 120;
 
 export class EnemySystem {
   public readonly enemyLayer: Container;
@@ -47,8 +71,12 @@ export class EnemySystem {
     MAP_GRID_SIZE * MAP_GRID_SIZE,
   ).fill(null);
   private readonly lootDrops: LootDrop[] = [];
-  private readonly contactCooldowns = new Map<number, number>();
+  private readonly contactCooldowns = new Map<string, number>();
+  private readonly clientEnemiesById = new Map<number, Enemy>();
+  private readonly clientLootById = new Map<number, LootDrop>();
+  private activeHooks: MultiplayerEnemyHooks | null = null;
   private nextEnemyId = 1;
+  private nextLootId = 1;
   private spawnTimer = 0;
 
   constructor(inventory: InventoryManager) {
@@ -68,37 +96,56 @@ export class EnemySystem {
   /**
    * Advances enemy spawning, AI movement, and resolves enemy-enemy, enemy-player,
    * and map collisions before camera/petals/combat sync.
+   * Supports both single-player (1 player) and Host multiplayer (many participants).
    */
   public updateSimulation(
-    player: Player,
+    playerOrParticipants: Player | readonly SimulationPlayerParticipant[],
     deltaTime: number,
     viewportWidth: number,
     viewportHeight: number,
     pixelsPerWorldUnit: number,
+    hooks: MultiplayerEnemyHooks | null = null,
   ): void {
+    this.activeHooks = hooks;
+
     const centerX = viewportWidth * 0.5;
     const centerY = viewportHeight * 0.5;
-    const halfViewW = centerX / pixelsPerWorldUnit;
-    const halfViewH = centerY / pixelsPerWorldUnit;
+    const defaultHalfViewW = centerX / pixelsPerWorldUnit;
+    const defaultHalfViewH = centerY / pixelsPerWorldUnit;
+
+    const participants: readonly SimulationPlayerParticipant[] = Array.isArray(
+      playerOrParticipants,
+    )
+      ? playerOrParticipants
+      : [
+          {
+            id: 'local',
+            player: playerOrParticipants as Player,
+            partyId: null,
+            halfViewW: defaultHalfViewW,
+            halfViewH: defaultHalfViewH,
+          },
+        ];
 
     // 1. Periodic spawn attempts applied independently to every spawnable grass tile
     this.spawnTimer += deltaTime;
     const { spawnAttemptInterval, spawnChance } = GAME_CONFIG.enemies;
+    const spawnMultiplier = hooks?.spawnRateMultiplier ?? 1;
+    const effectiveSpawnChance = clamp(spawnChance * spawnMultiplier, 0, 1);
     if (spawnAttemptInterval > 0) {
-      const players: readonly Player[] = [player];
       while (this.spawnTimer >= spawnAttemptInterval) {
         this.spawnTimer -= spawnAttemptInterval;
-        this.runPerTileSpawnPass(players, halfViewW, halfViewH, spawnChance);
+        this.runPerTileSpawnPass(participants, effectiveSpawnChance);
       }
     }
 
-    // Tick down per-enemy contact damage cooldowns
+    // Tick down per-(player, enemy) contact damage cooldowns
     const dt = Math.max(deltaTime, 0);
-    for (const [enemyId, remaining] of this.contactCooldowns) {
+    for (const [key, remaining] of this.contactCooldowns) {
       if (remaining <= dt) {
-        this.contactCooldowns.delete(enemyId);
+        this.contactCooldowns.delete(key);
       } else {
-        this.contactCooldowns.set(enemyId, remaining - dt);
+        this.contactCooldowns.set(key, remaining - dt);
       }
     }
 
@@ -140,18 +187,20 @@ export class EnemySystem {
     }
 
     // 3. Resolve enemy-enemy and enemy-player collisions (2 passes for crisp crowd & wall stability)
-    this.resolveEntityCollisions(player);
+    this.resolveEntityCollisions(participants);
   }
 
   /**
    * Lazily attaches/detaches and syncs visible enemy views, and updates/collects/despawns loot drops.
    */
   public syncVisualsAndLoot(
-    player: Player,
+    viewerPlayer: Player,
     deltaTime: number,
     viewportWidth: number,
     viewportHeight: number,
     pixelsPerWorldUnit: number,
+    participantsOverride?: readonly SimulationPlayerParticipant[],
+    hooks: MultiplayerEnemyHooks | null = this.activeHooks,
   ): void {
     const centerX = viewportWidth * 0.5;
     const centerY = viewportHeight * 0.5;
@@ -159,7 +208,18 @@ export class EnemySystem {
     const halfViewH = centerY / pixelsPerWorldUnit;
     const screenRadius = Math.hypot(halfViewW, halfViewH);
 
-    // 1. Lazily attach/detach and sync visible enemy views
+    const participants: readonly SimulationPlayerParticipant[] =
+      participantsOverride ?? [
+        {
+          id: 'local',
+          player: viewerPlayer,
+          partyId: null,
+          halfViewW,
+          halfViewH,
+        },
+      ];
+
+    // 1. Lazily attach/detach and sync visible enemy views relative to local camera
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (!enemy.isAlive()) {
@@ -167,8 +227,8 @@ export class EnemySystem {
         continue;
       }
 
-      const dx = Math.abs(enemy.position.x - player.position.x);
-      const dy = Math.abs(enemy.position.y - player.position.y);
+      const dx = Math.abs(enemy.position.x - viewerPlayer.position.x);
+      const dy = Math.abs(enemy.position.y - viewerPlayer.position.y);
       const attachX = halfViewW + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
       const attachY = halfViewH + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
 
@@ -177,8 +237,8 @@ export class EnemySystem {
           this.enemyLayer.addChild(enemy.view);
         }
         enemy.syncVisuals(
-          player.position.x,
-          player.position.y,
+          viewerPlayer.position.x,
+          viewerPlayer.position.y,
           centerX,
           centerY,
           pixelsPerWorldUnit,
@@ -190,8 +250,8 @@ export class EnemySystem {
           enemy.releaseView();
         } else {
           enemy.syncVisuals(
-            player.position.x,
-            player.position.y,
+            viewerPlayer.position.x,
+            viewerPlayer.position.y,
             centerX,
             centerY,
             pixelsPerWorldUnit,
@@ -201,54 +261,323 @@ export class EnemySystem {
     }
 
     // 2. Update, collect, & despawn loot drops
-    const pickupDistance = player.radius + GAME_CONFIG.loot.pickupRadius;
-    const lootDespawnDist =
-      screenRadius + GAME_CONFIG.loot.despawnBufferBeyondScreen;
+    const despawnedIds: number[] = [];
 
     for (let i = this.lootDrops.length - 1; i >= 0; i--) {
       const drop = this.lootDrops[i];
       drop.update(deltaTime);
       resolveCircleMapCollision(drop.position, GAME_CONFIG.loot.tileHalfSize);
 
-      const distFromPlayer = distance(
-        player.position.x,
-        player.position.y,
-        drop.position.x,
-        drop.position.y,
-      );
+      // Check pickup by any alive eligible participant
+      let collectedBy: SimulationPlayerParticipant | null = null;
+      let anyEligibleParticipantExists = false;
+      let anyEligibleParticipantInRange = false;
 
-      if (distFromPlayer <= pickupDistance) {
-        this.inventory.addPetal(drop.petalId, 1, drop.rarity);
+      for (let p = 0; p < participants.length; p++) {
+        const part = participants[p];
+        if (!this.isDropEligibleForParticipant(drop, part)) {
+          continue;
+        }
+        anyEligibleParticipantExists = true;
+
+        const dist = distance(
+          part.player.position.x,
+          part.player.position.y,
+          drop.position.x,
+          drop.position.y,
+        );
+
+        const partScreenRadius = Math.hypot(part.halfViewW, part.halfViewH);
+        const partDespawnDist =
+          Math.max(screenRadius, partScreenRadius) +
+          GAME_CONFIG.loot.despawnBufferBeyondScreen;
+        if (dist <= partDespawnDist) {
+          anyEligibleParticipantInRange = true;
+        }
+
+        if (part.player.isAlive()) {
+          const pickupDist = part.player.radius + GAME_CONFIG.loot.pickupRadius;
+          if (dist <= pickupDist) {
+            collectedBy = part;
+            break;
+          }
+        }
+      }
+
+      if (collectedBy) {
+        const collectedDrop = drop;
+        this.removeLootAt(i);
+        despawnedIds.push(collectedDrop.id);
+        if (hooks?.isMultiplayerHost) {
+          hooks.onLootCollected(collectedDrop, collectedBy);
+        } else {
+          this.inventory.addPetal(collectedDrop.petalId, 1, collectedDrop.rarity);
+        }
+        continue;
+      }
+
+      const expired =
+        (hooks?.isMultiplayerHost && drop.getAge() > MULTIPLAYER_LOOT_MAX_AGE_SEC) ||
+        !anyEligibleParticipantExists ||
+        !anyEligibleParticipantInRange;
+
+      if (expired) {
+        despawnedIds.push(drop.id);
         this.removeLootAt(i);
         continue;
       }
 
-      if (distFromPlayer > lootDespawnDist) {
-        this.removeLootAt(i);
-        continue;
-      }
+      // Show drop on local viewer's screen only if local viewer is allowed to see it
+      const visibleToLocalViewer = hooks?.isMultiplayerHost
+        ? this.isDropVisibleToIds(drop, hooks.localViewerId, hooks.localViewerPartyId)
+        : true;
 
-      drop.syncVisuals(
-        player.position.x,
-        player.position.y,
-        centerX,
-        centerY,
-        pixelsPerWorldUnit,
-      );
+      if (visibleToLocalViewer) {
+        if (!drop.view.parent) {
+          this.lootLayer.addChild(drop.view);
+        }
+        drop.syncVisuals(
+          viewerPlayer.position.x,
+          viewerPlayer.position.y,
+          centerX,
+          centerY,
+          pixelsPerWorldUnit,
+        );
+      } else if (drop.view.parent) {
+        drop.view.parent.removeChild(drop.view);
+      }
     }
+
+    if (despawnedIds.length > 0 && hooks?.onLootDespawned) {
+      hooks.onLootDespawned(despawnedIds);
+    }
+  }
+
+  /**
+   * Client-mode rendering: synchronizes enemy and loot visuals from Host snapshots.
+   * No local AI, spawning, or loot collection occurs on clients.
+   */
+  public syncFromHostSnapshot(
+    netEnemies: readonly NetEnemyState[],
+    netLoot: readonly NetLootState[],
+    cameraX: number,
+    cameraY: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    pixelsPerWorldUnit: number,
+    deltaTime: number,
+  ): void {
+    const centerX = viewportWidth * 0.5;
+    const centerY = viewportHeight * 0.5;
+
+    // 1. Enemies
+    const seenEnemyIds = new Set<number>();
+    for (let i = 0; i < netEnemies.length; i++) {
+      const state = netEnemies[i];
+      if (!ENEMY_DEFINITIONS[state.typeId]) {
+        continue;
+      }
+      seenEnemyIds.add(state.id);
+
+      let enemy = this.clientEnemiesById.get(state.id);
+      if (!enemy) {
+        enemy = new Enemy(state.id, state.typeId, state.x, state.y);
+        enemy.isChainSegment = state.isChainSegment;
+        enemy.chainId = state.chainId;
+        enemy.radius = state.radius;
+        enemy.setFacingAngle(state.facingAngle);
+        this.clientEnemiesById.set(state.id, enemy);
+        this.enemyLayer.addChild(enemy.view);
+      }
+      enemy.applyNetworkState(
+        state.x,
+        state.y,
+        state.facingAngle,
+        state.hp,
+        state.radius,
+        state.hitFlash,
+        deltaTime,
+      );
+      enemy.syncVisuals(cameraX, cameraY, centerX, centerY, pixelsPerWorldUnit);
+    }
+
+    for (const [id, enemy] of this.clientEnemiesById) {
+      if (!seenEnemyIds.has(id)) {
+        enemy.destroy();
+        this.clientEnemiesById.delete(id);
+      }
+    }
+
+    // 2. Loot drops (already filtered by Host for this client / party)
+    const seenLootIds = new Set<number>();
+    for (let i = 0; i < netLoot.length; i++) {
+      const state = netLoot[i];
+      seenLootIds.add(state.id);
+
+      let drop = this.clientLootById.get(state.id);
+      if (!drop) {
+        drop = new LootDrop(state.petalId, state.rarity, state.x, state.y, 0, {
+          id: state.id,
+          ownerType: state.isPartyLoot ? 'party' : 'player',
+          initialAge: state.age,
+          scatterVelocityZero: true,
+        });
+        this.clientLootById.set(state.id, drop);
+        this.lootLayer.addChild(drop.view);
+      } else {
+        drop.applyNetworkPosition(state.x, state.y, state.age, deltaTime);
+      }
+
+      drop.syncVisuals(cameraX, cameraY, centerX, centerY, pixelsPerWorldUnit);
+    }
+
+    for (const [id, drop] of this.clientLootById) {
+      if (!seenLootIds.has(id)) {
+        if (drop.view.parent) {
+          drop.view.parent.removeChild(drop.view);
+        }
+        drop.destroy();
+        this.clientLootById.delete(id);
+      }
+    }
+  }
+
+  /** Immediately removes despawned loot drops on a Client when notified by the Host. */
+  public removeClientLootByIds(dropIds: readonly number[]): void {
+    for (const id of dropIds) {
+      const drop = this.clientLootById.get(id);
+      if (!drop) {
+        continue;
+      }
+      if (drop.view.parent) {
+        drop.view.parent.removeChild(drop.view);
+      }
+      drop.destroy();
+      this.clientLootById.delete(id);
+    }
+  }
+
+  /** Clears client-mirrored enemies and loot (e.g. when disconnecting or switching servers). */
+  public clearClientMirror(): void {
+    for (const enemy of this.clientEnemiesById.values()) {
+      enemy.destroy();
+    }
+    this.clientEnemiesById.clear();
+
+    for (const drop of this.clientLootById.values()) {
+      if (drop.view.parent) {
+        drop.view.parent.removeChild(drop.view);
+      }
+      drop.destroy();
+    }
+    this.clientLootById.clear();
+  }
+
+  /** Returns serialized loot drops eligible for a given player/party (used by Host snapshots). */
+  public getVisibleLootForPlayer(
+    playerId: string,
+    partyId: string | null,
+  ): NetLootState[] {
+    const out: NetLootState[] = [];
+    for (let i = 0; i < this.lootDrops.length; i++) {
+      const drop = this.lootDrops[i];
+      if (!this.isDropVisibleToIds(drop, playerId, partyId)) {
+        continue;
+      }
+      out.push({
+        id: drop.id,
+        petalId: drop.petalId,
+        rarity: drop.rarity,
+        x: drop.position.x,
+        y: drop.position.y,
+        age: drop.getAge(),
+        isPartyLoot: drop.ownerType === 'party',
+      });
+    }
+    return out;
+  }
+
+  /** Returns serialized enemies within a generous interest box around a client's viewport. */
+  public getEnemiesNearViewport(
+    centerX: number,
+    centerY: number,
+    halfViewW: number,
+    halfViewH: number,
+  ): NetEnemyState[] {
+    const margin = 14;
+    const maxDx = halfViewW + margin;
+    const maxDy = halfViewH + margin;
+    const out: NetEnemyState[] = [];
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
+      if (!enemy.isAlive()) {
+        continue;
+      }
+      if (
+        Math.abs(enemy.position.x - centerX) > maxDx + enemy.radius ||
+        Math.abs(enemy.position.y - centerY) > maxDy + enemy.radius
+      ) {
+        continue;
+      }
+      out.push({
+        id: enemy.id,
+        typeId: enemy.getTypeId(),
+        x: enemy.position.x,
+        y: enemy.position.y,
+        facingAngle: enemy.getFacingAngle(),
+        hp: enemy.getHp(),
+        maxHp: enemy.definition.maxHp,
+        radius: enemy.radius,
+        isChainSegment: enemy.isChainSegment,
+        chainId: enemy.chainId,
+        hitFlash: enemy.getHitFlashTimer(),
+      });
+    }
+    return out;
+  }
+
+  private isDropEligibleForParticipant(
+    drop: LootDrop,
+    participant: SimulationPlayerParticipant,
+  ): boolean {
+    return this.isDropVisibleToIds(drop, participant.id, participant.partyId);
+  }
+
+  private isDropVisibleToIds(
+    drop: LootDrop,
+    playerId: string,
+    partyId: string | null,
+  ): boolean {
+    if (drop.ownerType === 'all') {
+      return true;
+    }
+    if (drop.ownerType === 'player') {
+      return drop.ownerPlayerId === playerId;
+    }
+    if (drop.ownerType === 'party') {
+      return partyId !== null && drop.ownerPartyId === partyId;
+    }
+    return false;
   }
 
   /**
    * Resolves circle-circle collisions between all enemies (using a spatial hash grid)
    * and between enemies and the player, while keeping everyone out of solid map rocks.
    */
-  private resolveEntityCollisions(player: Player): void {
+  private resolveEntityCollisions(
+    participants: readonly SimulationPlayerParticipant[],
+  ): void {
     const count = this.enemies.length;
     if (count === 0) {
       return;
     }
 
-    let maxRadius = player.radius;
+    let maxRadius = 0.5;
+    for (let p = 0; p < participants.length; p++) {
+      if (participants[p].player.radius > maxRadius) {
+        maxRadius = participants[p].player.radius;
+      }
+    }
     for (let i = 0; i < count; i++) {
       const r = this.enemies[i].radius;
       if (r > maxRadius) {
@@ -305,8 +634,6 @@ export class EnemySystem {
     const cellKey = (cx: number, cy: number): number =>
       ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
 
-    const playerInvMass = 1 / Math.max(0.01, player.radius * player.radius);
-
     for (let pass = 0; pass < 2; pass++) {
       const passCount = this.enemies.length;
       if (passCount === 0) {
@@ -357,98 +684,108 @@ export class EnemySystem {
         }
       }
 
-      // 2. Enemy vs Player (using spatial neighborhood around the player)
-      const pCx = Math.floor(player.position.x * invCellSize);
-      const pCy = Math.floor(player.position.y * invCellSize);
-      let playerMoved = false;
+      // 2. Enemy vs Every Alive Player (using spatial neighborhood around each player)
       const killedByCollision: Enemy[] = [];
+      for (let p = 0; p < participants.length; p++) {
+        const participant = participants[p];
+        const player = participant.player;
+        if (!player.isAlive()) {
+          continue;
+        }
+        const playerInvMass = 1 / Math.max(0.01, player.radius * player.radius);
+        const pCx = Math.floor(player.position.x * invCellSize);
+        const pCy = Math.floor(player.position.y * invCellSize);
+        let playerMoved = false;
 
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          const bucket = grid.get(cellKey(pCx + ox, pCy + oy));
-          if (!bucket) {
-            continue;
-          }
-          for (let j = 0; j < bucket.length; j++) {
-            const enemy = bucket[j];
-            if (!enemy.isAlive()) {
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const bucket = grid.get(cellKey(pCx + ox, pCy + oy));
+            if (!bucket) {
               continue;
             }
-            const minDist = player.radius + enemy.radius;
-            const dx = enemy.position.x - player.position.x;
-            const dy = enemy.position.y - player.position.y;
-            const distSq = dx * dx + dy * dy;
-            if (distSq >= minDist * minDist) {
-              continue;
-            }
+            for (let j = 0; j < bucket.length; j++) {
+              const enemy = bucket[j];
+              if (!enemy.isAlive()) {
+                continue;
+              }
+              const minDist = player.radius + enemy.radius;
+              const dx = enemy.position.x - player.position.x;
+              const dy = enemy.position.y - player.position.y;
+              const distSq = dx * dx + dy * dy;
+              if (distSq >= minDist * minDist) {
+                continue;
+              }
 
-            let nx: number;
-            let ny: number;
-            let dist: number;
-            if (distSq > 1e-8) {
-              dist = Math.sqrt(distSq);
-              nx = dx / dist;
-              ny = dy / dist;
-            } else {
-              const angle = ((enemy.id * 2.399963) % (Math.PI * 2));
-              nx = Math.cos(angle);
-              ny = Math.sin(angle);
-              dist = 0;
-            }
+              let nx: number;
+              let ny: number;
+              let dist: number;
+              if (distSq > 1e-8) {
+                dist = Math.sqrt(distSq);
+                nx = dx / dist;
+                ny = dy / dist;
+              } else {
+                const angle = (enemy.id * 2.399963) % (Math.PI * 2);
+                nx = Math.cos(angle);
+                ny = Math.sin(angle);
+                dist = 0;
+              }
 
-            const overlap = minDist - dist;
-            const enemyInvMass = 1 / Math.max(0.01, enemy.radius * enemy.radius);
-            const invSum = playerInvMass + enemyInvMass;
-            const pushPlayer = overlap * (playerInvMass / invSum);
-            const pushEnemy = overlap * (enemyInvMass / invSum);
+              const overlap = minDist - dist;
+              const enemyInvMass = 1 / Math.max(0.01, enemy.radius * enemy.radius);
+              const invSum = playerInvMass + enemyInvMass;
+              const pushPlayer = overlap * (playerInvMass / invSum);
+              const pushEnemy = overlap * (enemyInvMass / invSum);
 
-            player.position.x -= nx * pushPlayer;
-            player.position.y -= ny * pushPlayer;
-            enemy.position.x += nx * pushEnemy;
-            enemy.position.y += ny * pushEnemy;
-            playerMoved = true;
+              player.position.x -= nx * pushPlayer;
+              player.position.y -= ny * pushPlayer;
+              enemy.position.x += nx * pushEnemy;
+              enemy.position.y += ny * pushEnemy;
+              playerMoved = true;
 
-            resolveCircleMapCollision(enemy.position, enemy.radius);
+              resolveCircleMapCollision(enemy.position, enemy.radius);
 
-            // Apply mutual collision damage and knockback once per contact cooldown
-            if (
-              player.isAlive() &&
-              enemy.isAlive() &&
-              !this.contactCooldowns.has(enemy.id)
-            ) {
-              this.contactCooldowns.set(enemy.id, CONTACT_DAMAGE_COOLDOWN);
+              // Apply mutual collision damage and knockback once per contact cooldown per player
+              const cooldownKey = `${participant.id}:${enemy.id}`;
+              if (
+                player.isAlive() &&
+                enemy.isAlive() &&
+                !this.contactCooldowns.has(cooldownKey)
+              ) {
+                this.contactCooldowns.set(cooldownKey, CONTACT_DAMAGE_COOLDOWN);
 
-              const punchDistance = GAME_CONFIG.player.collisionPunchDistance;
-              const playerHpBefore = Math.max(0.01, player.getHp());
-              const enemyHpBefore = Math.max(0.01, enemy.getHp());
+                const punchDistance = GAME_CONFIG.player.collisionPunchDistance;
+                const playerHpBefore = Math.max(0.01, player.getHp());
+                const enemyHpBefore = Math.max(0.01, enemy.getHp());
 
-              const damageToPlayer = enemy.definition.maxHp * 0.1;
-              const damageToEnemy = player.maxHp * 0.1;
+                const damageToPlayer = enemy.definition.maxHp * 0.1;
+                const damageToEnemy = player.maxHp * 0.1;
 
-              const playerKnockback = Math.min(
-                (damageToPlayer / playerHpBefore) * punchDistance,
-                punchDistance * 4,
-              );
-              const enemyKnockback = Math.min(
-                (damageToEnemy / enemyHpBefore) * punchDistance,
-                punchDistance * 4,
-              );
+                const playerKnockback = Math.min(
+                  (damageToPlayer / playerHpBefore) * punchDistance,
+                  punchDistance * 4,
+                );
+                const enemyKnockback = Math.min(
+                  (damageToEnemy / enemyHpBefore) * punchDistance,
+                  punchDistance * 4,
+                );
 
-              player.applyKnockback(-nx * playerKnockback, -ny * playerKnockback);
-              enemy.applyKnockback(nx * enemyKnockback, ny * enemyKnockback);
+                player.applyKnockback(-nx * playerKnockback, -ny * playerKnockback);
+                enemy.applyKnockback(nx * enemyKnockback, ny * enemyKnockback);
 
-              player.takeDamage(damageToPlayer);
-              const enemyKilled = enemy.takeDamage(damageToEnemy);
-              if (enemyKilled) {
-                killedByCollision.push(enemy);
+                player.takeDamage(damageToPlayer);
+                enemy.recordDamager(participant.id);
+                const enemyKilled = enemy.takeDamage(damageToEnemy);
+                if (enemyKilled) {
+                  killedByCollision.push(enemy);
+                }
               }
             }
           }
         }
-      }
 
-      if (playerMoved) {
-        resolveCircleMapCollision(player.position, player.radius);
+        if (playerMoved) {
+          resolveCircleMapCollision(player.position, player.radius);
+        }
       }
 
       for (const deadEnemy of killedByCollision) {
@@ -479,13 +816,14 @@ export class EnemySystem {
     }
 
     // Any trailing segments behind this dead head/segment are now disconnected from the head:
-    // schedule them to die one by one at 0.2s intervals
+    // schedule them to die one by one at 0.2s intervals and inherit damager credits
     let curr = enemy.chainNext;
     enemy.chainNext = null;
     let step = 1;
     while (curr) {
       const next = curr.chainNext;
       curr.chainPrev = null;
+      curr.copyDamagersFrom(enemy);
       if (curr.isAlive()) {
         const delay = step * CHAIN_CASCADE_DEATH_INTERVAL;
         if (
@@ -504,11 +842,82 @@ export class EnemySystem {
       this.removeEnemyAt(idx);
     }
 
+    const hooks = this.activeHooks;
+    if (hooks?.isMultiplayerHost) {
+      // Partition damagers into independent loot groups:
+      // - Each solo player who damaged the enemy gets their own independent loot roll.
+      // - Each distinct party with >=1 damager gets ONE shared loot roll (same drops for party, despawns when collected).
+      // - Players who did not damage the enemy (and aren't in a damaging party) get nothing.
+      const seenParties = new Set<string>();
+      const groups: {
+        ownerType: 'player' | 'party';
+        ownerPlayerId: string | null;
+        ownerPartyId: string | null;
+      }[] = [];
+
+      for (const damagerId of enemy.damagerIds) {
+        const partyId = hooks.getPartyIdForPlayer(damagerId);
+        if (partyId) {
+          if (!seenParties.has(partyId)) {
+            seenParties.add(partyId);
+            groups.push({
+              ownerType: 'party',
+              ownerPlayerId: null,
+              ownerPartyId: partyId,
+            });
+          }
+        } else {
+          groups.push({
+            ownerType: 'player',
+            ownerPlayerId: damagerId,
+            ownerPartyId: null,
+          });
+        }
+      }
+
+      for (const group of groups) {
+        const baseAngle = Math.random() * Math.PI * 2;
+        let dropIndex = 0;
+        const rolledRewards = rollEnemyLootTables(enemy.definition.lootTables);
+        for (const reward of rolledRewards) {
+          for (let q = 0; q < reward.quantity; q++) {
+            const angle =
+              baseAngle + dropIndex * 1.35 + (Math.random() - 0.5) * 0.6;
+            const drop = new LootDrop(
+              reward.petalId,
+              reward.rarity,
+              enemy.position.x,
+              enemy.position.y,
+              angle,
+              {
+                id: this.nextLootId++,
+                ownerType: group.ownerType,
+                ownerPlayerId: group.ownerPlayerId,
+                ownerPartyId: group.ownerPartyId,
+              },
+            );
+            this.lootDrops.push(drop);
+            if (
+              this.isDropVisibleToIds(
+                drop,
+                hooks.localViewerId,
+                hooks.localViewerPartyId,
+              )
+            ) {
+              this.lootLayer.addChild(drop.view);
+            }
+            dropIndex++;
+          }
+        }
+      }
+      return;
+    }
+
+    // Solo mode: single roll visible to local player
     const droppedPetals: LootDrop[] = [];
     const baseAngle = Math.random() * Math.PI * 2;
     let dropIndex = 0;
 
-    // Roll each reward table independently; each succeeding table drops exactly 1 chosen reward
     const rolledRewards = rollEnemyLootTables(enemy.definition.lootTables);
     for (const reward of rolledRewards) {
       for (let q = 0; q < reward.quantity; q++) {
@@ -520,6 +929,7 @@ export class EnemySystem {
           enemy.position.x,
           enemy.position.y,
           angle,
+          { id: this.nextLootId++, ownerType: 'all' },
         );
         droppedPetals.push(drop);
         dropIndex++;
@@ -602,6 +1012,7 @@ export class EnemySystem {
   }
 
   public destroy(): void {
+    this.clearClientMirror();
     for (const enemy of this.enemies) {
       enemy.destroy();
     }
@@ -624,9 +1035,7 @@ export class EnemySystem {
    * - Applies the existing spawnChance and weighted enemy type selection per tile.
    */
   private runPerTileSpawnPass(
-    players: readonly Player[],
-    halfViewW: number,
-    halfViewH: number,
+    participants: readonly SimulationPlayerParticipant[],
     spawnChance: number,
   ): void {
     if (spawnChance <= 0) {
@@ -634,11 +1043,11 @@ export class EnemySystem {
     }
 
     // Precompute visible tile bounds for each player
-    const visibleBounds = players.map((p) => ({
-      minTx: worldToTileX(p.position.x - halfViewW),
-      maxTx: worldToTileX(p.position.x + halfViewW),
-      minTy: worldToTileY(p.position.y - halfViewH),
-      maxTy: worldToTileY(p.position.y + halfViewH),
+    const visibleBounds = participants.map((p) => ({
+      minTx: worldToTileX(p.player.position.x - p.halfViewW),
+      maxTx: worldToTileX(p.player.position.x + p.halfViewW),
+      minTy: worldToTileY(p.player.position.y - p.halfViewH),
+      maxTy: worldToTileY(p.player.position.y + p.halfViewH),
     }));
 
     for (let ty = 0; ty < MAP_GRID_SIZE; ty++) {
@@ -751,7 +1160,12 @@ export class EnemySystem {
 
   private removeEnemyAt(index: number): void {
     const [enemy] = this.enemies.splice(index, 1);
-    this.contactCooldowns.delete(enemy.id);
+    const suffix = `:${enemy.id}`;
+    for (const key of this.contactCooldowns.keys()) {
+      if (key.endsWith(suffix)) {
+        this.contactCooldowns.delete(key);
+      }
+    }
     if (this.tileEnemies[enemy.homeTileIndex] === enemy) {
       this.tileEnemies[enemy.homeTileIndex] = null;
     }
@@ -760,7 +1174,9 @@ export class EnemySystem {
 
   private removeLootAt(index: number): void {
     const [drop] = this.lootDrops.splice(index, 1);
-    this.lootLayer.removeChild(drop.view);
+    if (drop.view.parent) {
+      drop.view.parent.removeChild(drop.view);
+    }
     drop.destroy();
   }
 }

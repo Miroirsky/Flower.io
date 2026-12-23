@@ -185,6 +185,46 @@ export function createMusicIconSvg(): SVGSVGElement {
   return svg;
 }
 
+/** Creates a crisp white two-players icon for the multiplayer toggle button. */
+export function createMultiplayerIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64');
+  svg.setAttribute('width', '38');
+  svg.setAttribute('height', '38');
+  svg.setAttribute('aria-hidden', 'true');
+
+  // Back/right player silhouette
+  const headRight = document.createElementNS(SVG_NS, 'circle');
+  headRight.setAttribute('cx', '43');
+  headRight.setAttribute('cy', '22');
+  headRight.setAttribute('r', '8.5');
+  headRight.setAttribute('fill', 'rgba(255, 255, 255, 0.78)');
+
+  const bodyRight = document.createElementNS(SVG_NS, 'path');
+  bodyRight.setAttribute(
+    'd',
+    'M33 49c0-8.2 5.4-14 13-14 6.2 0 11 4.4 11 11.4V51H33v-2z',
+  );
+  bodyRight.setAttribute('fill', 'rgba(255, 255, 255, 0.78)');
+
+  // Front/left primary player silhouette
+  const headLeft = document.createElementNS(SVG_NS, 'circle');
+  headLeft.setAttribute('cx', '24');
+  headLeft.setAttribute('cy', '21');
+  headLeft.setAttribute('r', '10');
+  headLeft.setAttribute('fill', '#ffffff');
+
+  const bodyLeft = document.createElementNS(SVG_NS, 'path');
+  bodyLeft.setAttribute(
+    'd',
+    'M8 52c0-10.2 6.8-17 16-17s16 6.8 16 17v2H8v-2z',
+  );
+  bodyLeft.setAttribute('fill', '#ffffff');
+
+  svg.append(headRight, bodyRight, headLeft, bodyLeft);
+  return svg;
+}
+
 /** Creates a miniature top-down SVG icon matching an enemy's body, mandibles, and optional abdomen. */
 export function createEnemyIconSvg(
   enemy: EnemyDefinition,

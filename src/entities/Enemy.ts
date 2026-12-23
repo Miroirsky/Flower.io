@@ -51,6 +51,8 @@ export class Enemy {
   public isChainSegment = false;
   /** Countdown (seconds) until cascade death after being disconnected from the head. */
   public pendingChainDeathTimer: number | null = null;
+  /** Player IDs who have dealt damage to this enemy (used for multiplayer loot eligibility). */
+  public readonly damagerIds = new Set<string>();
 
   private readonly typeId: EnemyTypeId;
   private viewInstance: Container | null = null;
@@ -153,8 +155,84 @@ export class Enemy {
     return this.alive;
   }
 
+  public getTypeId(): EnemyTypeId {
+    return this.typeId;
+  }
+
   public getHp(): number {
     return this.hp;
+  }
+
+  public getHitFlashTimer(): number {
+    return this.hitFlashTimer;
+  }
+
+  public recordDamager(playerId: string): void {
+    if (playerId) {
+      this.damagerIds.add(playerId);
+    }
+  }
+
+  public copyDamagersFrom(other: Enemy): void {
+    for (const id of other.damagerIds) {
+      this.damagerIds.add(id);
+    }
+  }
+
+  /** Applies authoritative state from a multiplayer host snapshot (client rendering mode). */
+  public applyNetworkState(
+    x: number,
+    y: number,
+    facingAngle: number,
+    hp: number,
+    radius: number,
+    hitFlash: number,
+    deltaTime: number,
+  ): void {
+    const dt = Math.max(deltaTime, 0);
+    const smooth = 1 - Math.exp(-18 * dt);
+    const distSq = (x - this.position.x) ** 2 + (y - this.position.y) ** 2;
+    if (distSq > 16) {
+      this.position.x = x;
+      this.position.y = y;
+    } else {
+      this.position.x += (x - this.position.x) * smooth;
+      this.position.y += (y - this.position.y) * smooth;
+    }
+
+    const angleDiff = normalizeAngleDelta(facingAngle - this.facingAngle);
+    this.facingAngle += angleDiff * smooth;
+    this.radius = radius;
+
+    const clampedHp = Math.max(0, Math.min(this.definition.maxHp, hp));
+    const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
+    this.hp = clampedHp;
+    this.alive = clampedHp > 0;
+    if (hpChanged) {
+      if (this.isChainSegment && this.hudContainer && this.hp < this.definition.maxHp) {
+        this.hudContainer.visible = true;
+      }
+      this.redrawHealthFill();
+    }
+
+    if (hitFlash > this.hitFlashTimer) {
+      this.hitFlashTimer = hitFlash;
+    } else if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    }
+
+    if (this.hitOverlay) {
+      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
+      this.hitOverlay.alpha =
+        flashDuration > 0 && this.hitFlashTimer > 0
+          ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
+          : 0;
+      this.hitOverlay.visible = this.hitFlashTimer > 0;
+    }
+
+    if (this.bodyContainer) {
+      this.bodyContainer.rotation = this.facingAngle;
+    }
   }
 
   public getFacingAngle(): number {

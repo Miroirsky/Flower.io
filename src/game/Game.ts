@@ -5,6 +5,7 @@ import {
   resolveCircleMapCollision,
 } from '../data/map';
 import { Player } from '../entities/Player';
+import { MultiplayerManager } from '../net/MultiplayerManager';
 import { Background } from '../rendering/Background';
 import { DirectionArrow } from '../rendering/DirectionArrow';
 import { GrassLayer, preloadGrassTextures } from '../rendering/GrassLayer';
@@ -27,6 +28,7 @@ import { DeathScreenUI } from '../ui/DeathScreenUI';
 import { DragDropController } from '../ui/DragDropController';
 import { InventoryUI } from '../ui/InventoryUI';
 import { MapUI } from '../ui/MapUI';
+import { MultiplayerUI } from '../ui/MultiplayerUI';
 import { MusicUI } from '../ui/MusicUI';
 import { PetalBarUI } from '../ui/PetalBarUI';
 import { PetalTooltipUI } from '../ui/PetalTooltipUI';
@@ -72,11 +74,13 @@ export class Game {
   private petalSystem: PetalSystem | null = null;
   private enemySystem: EnemySystem | null = null;
   private combatSystem: CombatSystem | null = null;
+  private multiplayerManager: MultiplayerManager | null = null;
   private hudLayer: HTMLDivElement | null = null;
   private inventoryUI: InventoryUI | null = null;
   private craftUI: CraftUI | null = null;
   private settingsUI: SettingsUI | null = null;
   private musicUI: MusicUI | null = null;
+  private multiplayerUI: MultiplayerUI | null = null;
   private mapUI: MapUI | null = null;
   private petalBarUI: PetalBarUI | null = null;
   private petalTooltipUI: PetalTooltipUI | null = null;
@@ -162,6 +166,16 @@ export class Game {
     this.petalSystem = new PetalSystem(this.inventoryManager);
     this.enemySystem = new EnemySystem(this.inventoryManager);
     this.combatSystem = new CombatSystem();
+    this.multiplayerManager = new MultiplayerManager({
+      localPlayer: this.player,
+      localPetalSystem: this.petalSystem,
+      inventoryManager: this.inventoryManager,
+      movementSystem: this.movementSystem,
+      enemySystem: this.enemySystem,
+      combatSystem: this.combatSystem,
+      onForceRespawnReset: () => this.resetDeathStateToAlive(),
+      onToast: (toast) => this.multiplayerUI?.showToast(toast),
+    });
 
     this.deathBackdrop = new Graphics();
     this.deathBackdrop
@@ -169,11 +183,13 @@ export class Game {
       .fill({ color: 0x000000 });
     this.deathBackdrop.visible = false;
 
-    // Scene depth order: background -> grass -> loot -> enemies -> arrow -> deathBackdrop -> petals -> player -> bush canopy overlay
+    // Scene depth order: background -> grass -> loot -> enemies -> remote petals -> remote players -> arrow -> deathBackdrop -> petals -> player -> bush canopy overlay
     this.app.stage.addChild(this.background.view);
     this.app.stage.addChild(this.grassLayer.view);
     this.app.stage.addChild(this.enemySystem.lootLayer);
     this.app.stage.addChild(this.enemySystem.enemyLayer);
+    this.app.stage.addChild(this.multiplayerManager.remotePetalsLayer);
+    this.app.stage.addChild(this.multiplayerManager.remotePlayersLayer);
     this.app.stage.addChild(this.directionArrow.view);
     this.app.stage.addChild(this.deathBackdrop);
     this.app.stage.addChild(this.petalSystem.view);
@@ -196,6 +212,7 @@ export class Game {
         this.settingsUI?.close();
         this.craftUI?.close();
         this.musicUI?.close();
+        this.multiplayerUI?.close();
       },
       onCardHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -221,6 +238,7 @@ export class Game {
         this.inventoryUI?.close();
         this.settingsUI?.close();
         this.musicUI?.close();
+        this.multiplayerUI?.close();
       },
       onCardHover: ({ petalId, rarity, clientX, clientY }) => {
         this.petalTooltipUI?.show(petalId, rarity, clientX, clientY);
@@ -253,6 +271,7 @@ export class Game {
         this.inventoryUI?.close();
         this.craftUI?.close();
         this.musicUI?.close();
+        this.multiplayerUI?.close();
       },
       onSave: () => this.saveGameData(),
       onResetData: () => this.resetGameData(),
@@ -263,8 +282,22 @@ export class Game {
         this.inventoryUI?.close();
         this.craftUI?.close();
         this.settingsUI?.close();
+        this.multiplayerUI?.close();
       },
     });
+
+    this.multiplayerUI = new MultiplayerUI(
+      this.hudLayer,
+      this.multiplayerManager,
+      {
+        onOpen: () => {
+          this.inventoryUI?.close();
+          this.craftUI?.close();
+          this.settingsUI?.close();
+          this.musicUI?.close();
+        },
+      },
+    );
 
     this.mapUI = new MapUI(this.hudLayer);
 
@@ -331,6 +364,7 @@ export class Game {
         this.craftUI?.close();
         this.settingsUI?.close();
         this.musicUI?.close();
+        this.multiplayerUI?.close();
       },
       refreshFromConfig: () => this.refreshFromConfig(),
     };
@@ -345,6 +379,7 @@ export class Game {
     this.inventoryManager?.sanitizeAgainstLiveDefinitions();
     this.petalSystem?.refreshVisuals();
     this.enemySystem?.refreshVisuals();
+    this.multiplayerManager?.refreshVisuals();
     this.petalBarUI?.refresh();
     this.inventoryUI?.refresh();
     this.craftUI?.refresh();
@@ -365,10 +400,12 @@ export class Game {
     this.petalTooltipUI?.destroy();
     this.petalBarUI?.destroy();
     this.mapUI?.destroy();
+    this.multiplayerUI?.destroy();
     this.musicUI?.destroy();
     this.settingsUI?.destroy();
     this.craftUI?.destroy();
     this.inventoryUI?.destroy();
+    this.multiplayerManager?.destroy();
     this.musicSystem?.destroy();
     this.craftingSystem?.destroy();
     this.hudLayer?.remove();
@@ -480,9 +517,36 @@ export class Game {
 
     const centerX = this.viewportWidth * 0.5;
     const centerY = this.viewportHeight * 0.5;
+    const mpMode = this.multiplayerManager?.getMode() ?? 'solo';
 
     // Defeated state: keep defeated player (cross eyes) and dropped petals centered on black screen
     if (this.deathPhase === 'dead') {
+      if (mpMode === 'host' && this.multiplayerManager) {
+        this.multiplayerManager.updateHostFrame(
+          deltaTime,
+          this.viewportWidth,
+          this.viewportHeight,
+          this.pixelsPerWorldUnit,
+        );
+      } else if (mpMode === 'client' && this.multiplayerManager) {
+        this.multiplayerManager.updateClientFrame(
+          {
+            cursorOffsetX: 0,
+            cursorOffsetY: 0,
+            keyboardDirX: 0,
+            keyboardDirY: 0,
+            keyboardMovement: false,
+            speedMultiplier: 0,
+            menuOpen: true,
+            viewportHalfW: centerX / this.pixelsPerWorldUnit,
+            viewportHalfH: centerY / this.pixelsPerWorldUnit,
+          },
+          deltaTime,
+          this.viewportWidth,
+          this.viewportHeight,
+          this.pixelsPerWorldUnit,
+        );
+      }
       this.player.syncVisuals(centerX, centerY, this.pixelsPerWorldUnit);
       this.petalSystem.syncDefeatedPose(centerX, centerY, this.pixelsPerWorldUnit);
       return;
@@ -496,6 +560,34 @@ export class Game {
 
       this.player.updateEffects(deltaTime);
       resolveCircleMapCollision(this.player.position, this.player.radius);
+
+      if (mpMode === 'host' && this.multiplayerManager) {
+        this.multiplayerManager.updateHostFrame(
+          deltaTime,
+          this.viewportWidth,
+          this.viewportHeight,
+          this.pixelsPerWorldUnit,
+        );
+      } else if (mpMode === 'client' && this.multiplayerManager) {
+        this.multiplayerManager.updateClientFrame(
+          {
+            cursorOffsetX: 0,
+            cursorOffsetY: 0,
+            keyboardDirX: 0,
+            keyboardDirY: 0,
+            keyboardMovement: false,
+            speedMultiplier: 0,
+            menuOpen: true,
+            viewportHalfW: centerX / this.pixelsPerWorldUnit,
+            viewportHalfH: centerY / this.pixelsPerWorldUnit,
+          },
+          deltaTime,
+          this.viewportWidth,
+          this.viewportHeight,
+          this.pixelsPerWorldUnit,
+        );
+      }
+
       this.background.setCameraOffset(this.player.position.x, this.player.position.y);
       this.grassLayer?.update(
         this.player.position.x,
@@ -533,6 +625,7 @@ export class Game {
       this.settingsManager?.isKeyboardMovementEnabled() ?? false;
     const speedMultiplier = this.settingsManager?.getSpeedMultiplier() ?? 1;
     const effectiveMaxSpeed = GAME_CONFIG.movement.maxSpeed * speedMultiplier;
+    const keyboardDirection = this.inputManager.getKeyboardMovementVector();
 
     // Stop player movement and hide the direction arrow while any menu is open
     const menuOpen = this.isMenuOpen();
@@ -543,7 +636,7 @@ export class Game {
     } else {
       this.movementSystem.update(this.player, cursorWorldOffset, deltaTime, {
         keyboardMovement,
-        keyboardDirection: this.inputManager.getKeyboardMovementVector(),
+        keyboardDirection,
         speedMultiplier,
       });
     }
@@ -552,14 +645,43 @@ export class Game {
     this.player.updateEffects(deltaTime);
     resolveCircleMapCollision(this.player.position, this.player.radius);
 
-    // Advance enemies and resolve enemy-enemy + enemy-player collisions before syncing camera/visuals
-    this.enemySystem.updateSimulation(
-      this.player,
-      deltaTime,
-      this.viewportWidth,
-      this.viewportHeight,
-      this.pixelsPerWorldUnit,
-    );
+    if (mpMode === 'host' && this.multiplayerManager) {
+      // Host-authoritative multiplayer simulation (all players, enemies, combat, loot, snapshots)
+      this.multiplayerManager.updateHostFrame(
+        deltaTime,
+        this.viewportWidth,
+        this.viewportHeight,
+        this.pixelsPerWorldUnit,
+      );
+    } else if (mpMode === 'client' && this.multiplayerManager) {
+      // Client mode: send input to host and render host-authoritative world state
+      this.multiplayerManager.updateClientFrame(
+        {
+          cursorOffsetX: cursorWorldOffset.x,
+          cursorOffsetY: cursorWorldOffset.y,
+          keyboardDirX: menuOpen ? 0 : keyboardDirection.x,
+          keyboardDirY: menuOpen ? 0 : keyboardDirection.y,
+          keyboardMovement,
+          speedMultiplier,
+          menuOpen,
+          viewportHalfW: centerX / this.pixelsPerWorldUnit,
+          viewportHalfH: centerY / this.pixelsPerWorldUnit,
+        },
+        deltaTime,
+        this.viewportWidth,
+        this.viewportHeight,
+        this.pixelsPerWorldUnit,
+      );
+    } else {
+      // Solo offline simulation
+      this.enemySystem.updateSimulation(
+        this.player,
+        deltaTime,
+        this.viewportWidth,
+        this.viewportHeight,
+        this.pixelsPerWorldUnit,
+      );
+    }
 
     if (!this.player.isAlive()) {
       this.beginDeathTransition();
@@ -599,27 +721,34 @@ export class Game {
       effectiveMaxSpeed,
     );
 
-    // Update orbiting petals, resolve petal-enemy combat, sync enemies/loot, and update HUD cooldowns
-    this.petalSystem.update(
-      this.player,
-      this.enemySystem.getEnemies(),
-      deltaTime,
-      centerX,
-      centerY,
-      this.pixelsPerWorldUnit,
-    );
-    if (this.player.isAlive()) {
-      this.combatSystem.update(this.petalSystem, this.enemySystem);
+    // Solo mode petals, combat, and visuals/loot (Host & Client already ran above)
+    if (mpMode === 'solo' || mpMode === 'connecting') {
+      this.petalSystem.update(
+        this.player,
+        this.enemySystem.getEnemies(),
+        deltaTime,
+        centerX,
+        centerY,
+        this.pixelsPerWorldUnit,
+      );
+      if (this.player.isAlive()) {
+        this.combatSystem.update(this.petalSystem, this.enemySystem, 'local');
+      }
+      this.enemySystem.syncVisualsAndLoot(
+        this.player,
+        deltaTime,
+        this.viewportWidth,
+        this.viewportHeight,
+        this.pixelsPerWorldUnit,
+      );
     }
-    this.enemySystem.syncVisualsAndLoot(
-      this.player,
-      deltaTime,
-      this.viewportWidth,
-      this.viewportHeight,
-      this.pixelsPerWorldUnit,
-    );
+
     this.petalBarUI.updateCooldowns(this.petalSystem.getSlotCooldownStates());
-    this.mapUI?.update(this.player.position.x, this.player.position.y);
+    this.mapUI?.update(
+      this.player.position.x,
+      this.player.position.y,
+      this.multiplayerManager?.getRemoteMapMarkers() ?? [],
+    );
   };
 
   private beginDeathTransition(): void {
@@ -632,15 +761,13 @@ export class Game {
     this.craftUI?.close();
     this.settingsUI?.close();
     this.musicUI?.close();
+    this.multiplayerUI?.close();
     this.petalTooltipUI?.hide();
     this.inputManager?.clearKeys();
     this.deathScreenUI?.setTransitionProgress(0);
   }
 
-  private handleRespawn(): void {
-    if (!this.player) {
-      return;
-    }
+  private resetDeathStateToAlive(): void {
     this.deathPhase = 'alive';
     this.deathTransitionElapsed = 0;
     this.deathScreenUI?.hide();
@@ -653,11 +780,19 @@ export class Game {
     if (this.directionArrow) {
       this.directionArrow.view.visible = true;
     }
+    this.player?.setDefeatedVisual(false);
+  }
 
+  private handleRespawn(): void {
+    if (!this.player) {
+      return;
+    }
+    this.resetDeathStateToAlive();
     this.player.respawn(0, 0);
     resolveCircleMapCollision(this.player.position, this.player.radius);
     this.petalSystem?.resetTransientStates();
     this.enemySystem?.clearContactCooldowns();
+    this.multiplayerManager?.notifyLocalRespawn();
   }
 
   private isMenuOpen(): boolean {
@@ -665,7 +800,8 @@ export class Game {
       (this.inventoryUI?.isInventoryOpen() ?? false) ||
       (this.craftUI?.isCraftOpen() ?? false) ||
       (this.settingsUI?.isSettingsOpen() ?? false) ||
-      (this.musicUI?.isMusicOpen() ?? false)
+      (this.musicUI?.isMusicOpen() ?? false) ||
+      (this.multiplayerUI?.isMultiplayerOpen() ?? false)
     );
   }
 

@@ -3,7 +3,8 @@ import type { Enemy } from '../entities/Enemy';
 import { Petal } from '../entities/Petal';
 import type { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
-import type { InventoryManager } from './InventoryManager';
+import type { EquippedPetalSpec, NetPetalState } from '../net/protocol';
+import type { InventoryItem, InventoryManager } from './InventoryManager';
 
 const DAISY_PETAL_ID = 'daisy';
 /** Default max distance (world units) from the player within which Daisy detects enemies. */
@@ -56,22 +57,162 @@ export interface PetalSlotCooldownState {
 export class PetalSystem {
   public readonly view: Container;
 
-  private readonly inventory: InventoryManager;
+  private readonly inventory: InventoryManager | null;
   private readonly slots: (Petal | null)[];
   private readonly daisyFacingAngles = new WeakMap<Petal, number>();
   private readonly daisyLaunchStates = new WeakMap<Petal, DaisyLaunchState>();
-  private readonly unsubscribeInventory: () => void;
+  private readonly unsubscribeInventory: (() => void) | null;
   private orbitAngle = 0;
+  private remoteInstanceSeq = 1;
+  private hostCooldownOverrides: PetalSlotCooldownState[] | null = null;
 
-  constructor(inventory: InventoryManager) {
+  constructor(
+    inventory: InventoryManager | null,
+    slotCount: number = GAME_CONFIG.petals.slotCount,
+  ) {
     this.inventory = inventory;
     this.view = new Container();
-    this.slots = new Array<Petal | null>(inventory.getSlotCount()).fill(null);
+    const resolvedSlotCount = inventory ? inventory.getSlotCount() : slotCount;
+    this.slots = new Array<Petal | null>(resolvedSlotCount).fill(null);
 
-    this.syncSlotsFromInventory();
-    this.unsubscribeInventory = this.inventory.subscribe(() => {
+    if (inventory) {
       this.syncSlotsFromInventory();
-    });
+      this.unsubscribeInventory = inventory.subscribe(() => {
+        this.syncSlotsFromInventory();
+      });
+    } else {
+      this.unsubscribeInventory = null;
+    }
+  }
+
+  public getOrbitAngle(): number {
+    return this.orbitAngle;
+  }
+
+  /**
+   * Synchronizes equipped petals from an external loadout list (used for remote players on the Host).
+   */
+  public setEquippedSpecs(specs: readonly (EquippedPetalSpec | null)[]): void {
+    for (let i = 0; i < this.slots.length; i++) {
+      const desired = specs[i] ?? null;
+      const current = this.slots[i];
+
+      if (
+        current &&
+        desired &&
+        current.item.petalId === desired.petalId &&
+        current.item.rarity === desired.rarity
+      ) {
+        continue;
+      }
+
+      if (current) {
+        this.view.removeChild(current.view);
+        current.destroy();
+        this.slots[i] = null;
+      }
+
+      if (desired) {
+        const syntheticItem: InventoryItem = {
+          instanceId: `remote_${this.remoteInstanceSeq++}`,
+          petalId: desired.petalId,
+          rarity: desired.rarity,
+        };
+        const nextPetal = new Petal(syntheticItem);
+        this.slots[i] = nextPetal;
+        this.view.addChild(nextPetal.view);
+      }
+    }
+  }
+
+  /** Exports current slot petal state for Host -> Client network snapshots. */
+  public getPetalNetStates(): NetPetalState[] {
+    const out: NetPetalState[] = [];
+    for (let i = 0; i < this.slots.length; i++) {
+      const petal = this.slots[i];
+      if (!petal) {
+        continue;
+      }
+      out.push({
+        slotIndex: i,
+        petalId: petal.item.petalId,
+        rarity: petal.item.rarity,
+        alive: petal.isAlive(),
+        cooldownRemaining: petal.getCooldownRemaining(),
+        cooldownTotal: petal.getCooldownTotal(),
+        spawnProgress: petal.getSpawnProgress(),
+        worldX: petal.worldPosition.x,
+        worldY: petal.worldPosition.y,
+        facingAngle: petal.getOrbitAngle(),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Client-mode rendering helper: renders local petals directly from host-authoritative state
+   * so petal destruction, cooldowns, and Daisy launches stay 100% synced with the Host.
+   */
+  public syncFromHostPetals(
+    hostPetals: readonly NetPetalState[],
+    hostOrbitAngle: number,
+    cameraX: number,
+    cameraY: number,
+    centerX: number,
+    centerY: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    this.orbitAngle = hostOrbitAngle;
+
+    const bySlot = new Map<number, NetPetalState>();
+    for (const p of hostPetals) {
+      bySlot.set(p.slotIndex, p);
+    }
+
+    const cooldownStates: PetalSlotCooldownState[] = [];
+    for (let i = 0; i < this.slots.length; i++) {
+      const petal = this.slots[i];
+      const net = bySlot.get(i);
+      if (!petal || !net) {
+        if (petal) {
+          petal.view.visible = false;
+        }
+        cooldownStates.push({
+          slotIndex: i,
+          alive: true,
+          cooldownRemaining: 0,
+          cooldownTotal: 0,
+        });
+        continue;
+      }
+
+      petal.setWorldPosition(net.worldX, net.worldY);
+      petal.syncVisuals(
+        cameraX,
+        cameraY,
+        centerX,
+        centerY,
+        pixelsPerWorldUnit,
+        net.facingAngle,
+      );
+      const scale =
+        (pixelsPerWorldUnit / 100) * Math.max(0, Math.min(1, net.spawnProgress));
+      petal.view.scale.set(scale);
+      petal.view.visible = net.alive || net.spawnProgress > 0.001;
+
+      cooldownStates.push({
+        slotIndex: i,
+        alive: net.alive,
+        cooldownRemaining: net.cooldownRemaining,
+        cooldownTotal: net.cooldownTotal,
+      });
+    }
+
+    this.hostCooldownOverrides = cooldownStates;
+  }
+
+  public clearHostCooldownOverrides(): void {
+    this.hostCooldownOverrides = null;
   }
 
   public update(
@@ -81,7 +222,10 @@ export class PetalSystem {
     centerX: number,
     centerY: number,
     pixelsPerWorldUnit: number,
+    cameraX: number = player.position.x,
+    cameraY: number = player.position.y,
   ): void {
+    this.hostCooldownOverrides = null;
     const { orbitRadius, rotationSpeedRadPerSec } = GAME_CONFIG.petals;
 
     this.orbitAngle = (this.orbitAngle + rotationSpeedRadPerSec * deltaTime) % (Math.PI * 2);
@@ -155,8 +299,8 @@ export class PetalSystem {
 
       petal.setWorldPosition(worldX, worldY);
       petal.syncVisuals(
-        player.position.x,
-        player.position.y,
+        cameraX,
+        cameraY,
         centerX,
         centerY,
         pixelsPerWorldUnit,
@@ -239,6 +383,9 @@ export class PetalSystem {
 
   /** Returns cooldown state for every petal bar slot for HUD rendering. */
   public getSlotCooldownStates(): PetalSlotCooldownState[] {
+    if (this.hostCooldownOverrides) {
+      return this.hostCooldownOverrides;
+    }
     return this.slots.map((petal, slotIndex) => {
       if (!petal) {
         return {
@@ -258,7 +405,7 @@ export class PetalSystem {
   }
 
   public destroy(): void {
-    this.unsubscribeInventory();
+    this.unsubscribeInventory?.();
     for (let i = 0; i < this.slots.length; i++) {
       this.slots[i]?.destroy();
       this.slots[i] = null;
@@ -268,6 +415,9 @@ export class PetalSystem {
 
   /** Rebuilds orbiting petal meshes/stats from live PETAL_DEFINITIONS (used when Creative Mode edits petals). */
   public refreshVisuals(): void {
+    const previousSpecs: (EquippedPetalSpec | null)[] = this.slots.map((p) =>
+      p ? { petalId: p.item.petalId, rarity: p.item.rarity } : null,
+    );
     for (let i = 0; i < this.slots.length; i++) {
       const existing = this.slots[i];
       if (!existing) {
@@ -277,7 +427,11 @@ export class PetalSystem {
       existing.destroy();
       this.slots[i] = null;
     }
-    this.syncSlotsFromInventory();
+    if (this.inventory) {
+      this.syncSlotsFromInventory();
+    } else {
+      this.setEquippedSpecs(previousSpecs);
+    }
   }
 
   private updateDaisyTargeting(
@@ -444,6 +598,9 @@ export class PetalSystem {
   }
 
   private syncSlotsFromInventory(): void {
+    if (!this.inventory) {
+      return;
+    }
     const equipped = this.inventory.getEquippedSlots();
 
     for (let i = 0; i < this.slots.length; i++) {

@@ -46,7 +46,11 @@ export class CombatSystem {
    * On contact, deals the petal's configured damage, destroys the petal (starting cooldown),
    * and triggers enemy death + loot rolls if enemy HP reaches 0.
    */
-  public update(petalSystem: PetalSystem, enemySystem: EnemySystem): void {
+  public update(
+    petalSystem: PetalSystem,
+    enemySystem: EnemySystem,
+    attackerPlayerId = 'local',
+  ): void {
     const activePetals = petalSystem.getActivePetals();
     if (activePetals.length === 0) {
       return;
@@ -85,6 +89,7 @@ export class CombatSystem {
             enemy.radius,
           )
         ) {
+          enemy.recordDamager(attackerPlayerId);
           const killed = enemy.takeDamage(petal.getDamage());
           petal.triggerDestroy();
 

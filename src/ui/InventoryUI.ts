@@ -359,10 +359,20 @@ export class InventoryUI {
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    if (document.activeElement === this.searchInput) {
+    const active = document.activeElement as HTMLElement | null;
+    if (active === this.searchInput) {
       if (event.key === 'Escape') {
         this.close();
       }
+      return;
+    }
+    if (
+      active &&
+      (active.tagName === 'INPUT' ||
+        active.tagName === 'TEXTAREA' ||
+        active.tagName === 'SELECT' ||
+        active.isContentEditable)
+    ) {
       return;
     }
 

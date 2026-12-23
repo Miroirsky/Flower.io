@@ -38,6 +38,14 @@ function formatStat(value: number): string {
   return String(Math.round(value * 100) / 100);
 }
 
+export interface MapPlayerMarker {
+  readonly x: number;
+  readonly y: number;
+  readonly name: string;
+  readonly isPartyMember: boolean;
+  readonly isPartyLeader: boolean;
+}
+
 export class MapUI {
   private readonly mount: HTMLElement;
   private readonly container: HTMLElement;
@@ -54,6 +62,7 @@ export class MapUI {
   private renderedMapVersion = -1;
   private lastPlayerX = 0;
   private lastPlayerY = 0;
+  private lastRemoteMarkers: readonly MapPlayerMarker[] = [];
   private tooltipEnemyId: string | null = null;
 
   constructor(mount: HTMLElement) {
@@ -177,9 +186,14 @@ export class MapUI {
     }
   }
 
-  public update(playerX: number, playerY: number): void {
+  public update(
+    playerX: number,
+    playerY: number,
+    remoteMarkers: readonly MapPlayerMarker[] = [],
+  ): void {
     this.lastPlayerX = playerX;
     this.lastPlayerY = playerY;
+    this.lastRemoteMarkers = remoteMarkers;
 
     if (!this.isOpen) {
       return;
@@ -508,6 +522,45 @@ export class MapUI {
     const ctx = this.markerCtx;
     const size = MARKER_CANVAS_SIZE;
     ctx.clearRect(0, 0, size, size);
+
+    // Remote server players (cyan for party teammates, white for other players)
+    for (const remote of this.lastRemoteMarkers) {
+      const rx =
+        clamp((remote.x + MAP_HALF_WORLD_SIZE) / MAP_WORLD_SIZE, 0, 1) * size;
+      const ry =
+        clamp((remote.y + MAP_HALF_WORLD_SIZE) / MAP_WORLD_SIZE, 0, 1) * size;
+
+      if (remote.isPartyMember) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, 10, 0, Math.PI * 2);
+        ctx.fillStyle = remote.isPartyLeader
+          ? 'rgba(255, 213, 79, 0.34)'
+          : 'rgba(92, 225, 230, 0.32)';
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = remote.isPartyMember
+        ? remote.isPartyLeader
+          ? '#ffd54f'
+          : '#5ce1e6'
+        : '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#1e1e1e';
+      ctx.stroke();
+
+      if (remote.name) {
+        ctx.font = '700 12px Ubuntu, "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = '#1e1e1e';
+        ctx.strokeText(remote.name, rx, ry - 9);
+        ctx.fillStyle = remote.isPartyMember ? '#b8f7ff' : '#ffffff';
+        ctx.fillText(remote.name, rx, ry - 9);
+      }
+    }
 
     const nx = clamp((playerX + MAP_HALF_WORLD_SIZE) / MAP_WORLD_SIZE, 0, 1);
     const ny = clamp((playerY + MAP_HALF_WORLD_SIZE) / MAP_WORLD_SIZE, 0, 1);

@@ -1,0 +1,2313 @@
+import { Container } from 'pixi.js';
+import { resolveCircleMapCollision } from '../data/map';
+import { PETAL_DEFINITIONS } from '../data/petals';
+import { RARITY_META } from '../data/rarities';
+import type { LootDrop } from '../entities/LootDrop';
+import { Player } from '../entities/Player';
+import { GAME_CONFIG } from '../game/config';
+import type { CombatSystem } from '../systems/CombatSystem';
+import type {
+  EnemySystem,
+  MultiplayerEnemyHooks,
+  SimulationPlayerParticipant,
+} from '../systems/EnemySystem';
+import type { InventoryManager } from '../systems/InventoryManager';
+import type { MovementSystem } from '../systems/MovementSystem';
+import { PetalSystem } from '../systems/PetalSystem';
+import type { MapPlayerMarker } from '../ui/MapUI';
+import { clamp } from '../utils/math';
+import {
+  generateRandomJoinCode,
+  MAX_PLAYER_LIMIT,
+  MIN_PLAYER_LIMIT,
+  normalizeJoinCode,
+  sanitizePlayerName,
+  sanitizeServerName,
+  type ClientInputState,
+  type ClientToHostMessage,
+  type EquippedPetalSpec,
+  type HostServerConfig,
+  type HostToClientMessage,
+  type NetEnemyState,
+  type NetLootState,
+  type NetMessage,
+  type NetPlayerState,
+  type PartyFollowTransferPayload,
+  type PartyInfo,
+  type PartyInviteInfo,
+  type ServerInfoSnapshot,
+  type ServerListing,
+} from './protocol';
+import { RemotePlayerVisual } from './RemotePlayerVisual';
+import { ServerDirectory } from './ServerDirectory';
+import {
+  connectToServerTransport,
+  HostServerTransport,
+  type HostTransportStatus,
+  type NetConnection,
+} from './Transport';
+
+const PLAYER_NAME_STORAGE_KEY = 'flowerio_player_name_v1';
+const HOST_CONFIG_STORAGE_KEY = 'flowerio_host_config_v1';
+const SNAPSHOT_INTERVAL_SEC = 1 / 22;
+const CLIENT_INPUT_INTERVAL_SEC = 1 / 30;
+const INVITE_TTL_MS = 35000;
+const TRANSFER_TOKEN_TTL_MS = 25000;
+
+export type MultiplayerMode = 'solo' | 'host' | 'client' | 'connecting';
+
+export interface ToastNotification {
+  readonly id: number;
+  readonly message: string;
+  readonly tone: 'info' | 'success' | 'warn' | 'error';
+}
+
+export interface ServerPlayerSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly alive: boolean;
+  readonly isHost: boolean;
+  readonly isLocal: boolean;
+  readonly partyId: string | null;
+}
+
+export interface MultiplayerUISnapshot {
+  readonly mode: MultiplayerMode;
+  readonly playerName: string;
+  readonly localPlayerId: string;
+  readonly hostConfig: HostServerConfig;
+  readonly hostTransportStatus: HostTransportStatus | null;
+  readonly serverInfo: ServerInfoSnapshot | null;
+  readonly players: ServerPlayerSummary[];
+  readonly parties: PartyInfo[];
+  readonly localParty: PartyInfo | null;
+  readonly incomingInvites: PartyInviteInfo[];
+  readonly serverListings: ServerListing[];
+  readonly statusMessage: string | null;
+  readonly lastError: string | null;
+}
+
+interface HostClientRecord {
+  readonly id: string;
+  name: string;
+  readonly conn: NetConnection;
+  readonly player: Player;
+  readonly petalSystem: PetalSystem;
+  equipped: (EquippedPetalSpec | null)[];
+  lastInput: ClientInputState;
+  viewportHalfW: number;
+  viewportHalfH: number;
+  lastInputSeq: number;
+}
+
+export interface MultiplayerManagerDeps {
+  readonly localPlayer: Player;
+  readonly localPetalSystem: PetalSystem;
+  readonly inventoryManager: InventoryManager;
+  readonly movementSystem: MovementSystem;
+  readonly enemySystem: EnemySystem;
+  readonly combatSystem: CombatSystem;
+  readonly onForceRespawnReset?: () => void;
+  readonly onToast?: (toast: ToastNotification) => void;
+}
+
+function createTransferToken(): string {
+  return `xfer_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+}
+
+function loadSavedPlayerName(): string {
+  try {
+    const stored = window.localStorage.getItem(PLAYER_NAME_STORAGE_KEY);
+    if (stored && stored.trim()) {
+      return sanitizePlayerName(stored);
+    }
+  } catch {
+    // Ignore
+  }
+  const suffix = Math.floor(100 + Math.random() * 900);
+  const generated = `Flower${suffix}`;
+  try {
+    window.localStorage.setItem(PLAYER_NAME_STORAGE_KEY, generated);
+  } catch {
+    // Ignore
+  }
+  return generated;
+}
+
+function loadSavedHostConfig(): HostServerConfig {
+  const defaults: HostServerConfig = {
+    serverName: 'Flower Meadow',
+    joinCode: generateRandomJoinCode(6),
+    playerLimit: 8,
+    isPublic: true,
+    password: '',
+    spawnRateMultiplier: 1.0,
+  };
+  try {
+    const raw = window.localStorage.getItem(HOST_CONFIG_STORAGE_KEY);
+    if (!raw) {
+      return defaults;
+    }
+    const parsed = JSON.parse(raw) as Partial<HostServerConfig>;
+    const joinCode = normalizeJoinCode(parsed.joinCode ?? '') || defaults.joinCode;
+    return {
+      serverName: sanitizeServerName(parsed.serverName ?? defaults.serverName),
+      joinCode,
+      playerLimit: clamp(
+        Math.round(parsed.playerLimit ?? defaults.playerLimit),
+        MIN_PLAYER_LIMIT,
+        MAX_PLAYER_LIMIT,
+      ),
+      isPublic: typeof parsed.isPublic === 'boolean' ? parsed.isPublic : true,
+      password: typeof parsed.password === 'string' ? parsed.password.slice(0, 32) : '',
+      spawnRateMultiplier: clamp(
+        typeof parsed.spawnRateMultiplier === 'number'
+          ? parsed.spawnRateMultiplier
+          : 1.0,
+        0.25,
+        3.0,
+      ),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export class MultiplayerManager {
+  public readonly remotePlayersLayer: Container;
+  public readonly remotePetalsLayer: Container;
+
+  private readonly deps: MultiplayerManagerDeps;
+  private readonly directory: ServerDirectory;
+  private readonly listeners = new Set<() => void>();
+  private readonly unsubscribeInventory: () => void;
+  private readonly unsubscribeDirectory: () => void;
+
+  private mode: MultiplayerMode = 'solo';
+  private playerName: string;
+  private localPlayerId = 'local';
+  private hostConfig: HostServerConfig;
+  private statusMessage: string | null = null;
+  private lastError: string | null = null;
+  private toastSeq = 1;
+
+  // --- Host-mode authoritative state ---
+  private hostTransport: HostServerTransport | null = null;
+  private hostTransportStatus: HostTransportStatus | null = null;
+  private readonly hostClients = new Map<string, HostClientRecord>();
+  private readonly hostParties = new Map<string, PartyInfo>();
+  private readonly hostPendingInvites = new Map<string, Set<string>>(); // targetPlayerId -> Set<partyId>
+  private readonly hostTransferTokens = new Map<
+    string,
+    { partyId: string; expiresAt: number }
+  >();
+  private hostClientSeq = 1;
+  private hostPartySeq = 1;
+  private hostSnapshotTick = 0;
+  private hostSnapshotTimer = 0;
+
+  // --- Client-mode state ---
+  private clientConn: NetConnection | null = null;
+  private clientServerInfo: ServerInfoSnapshot | null = null;
+  private clientPlayers = new Map<string, NetPlayerState>();
+  private readonly clientRemoteVisuals = new Map<string, RemotePlayerVisual>();
+  private clientParties: PartyInfo[] = [];
+  private clientEnemies: NetEnemyState[] = [];
+  private clientLoot: NetLootState[] = [];
+  private clientInputSeq = 0;
+  private clientInputTimer = 0;
+  private clientConnectEpoch = 0;
+  private hasReceivedFirstSnapshot = false;
+
+  // --- Shared local UI state (Host or Client) ---
+  private incomingInvites: PartyInviteInfo[] = [];
+  private pendingFollowTimer: number | null = null;
+
+  constructor(deps: MultiplayerManagerDeps) {
+    this.deps = deps;
+    this.remotePlayersLayer = new Container();
+    this.remotePetalsLayer = new Container();
+
+    this.playerName = loadSavedPlayerName();
+    this.hostConfig = loadSavedHostConfig();
+    this.directory = new ServerDirectory();
+
+    this.unsubscribeDirectory = this.directory.subscribe(() => {
+      this.notifyListeners();
+    });
+
+    this.unsubscribeInventory = this.deps.inventoryManager.subscribe(() => {
+      if (this.mode === 'client' && this.clientConn?.isOpen()) {
+        this.clientConn.send({
+          type: 'LOADOUT',
+          equipped: this.getLocalEquippedSpecs(),
+        });
+      }
+    });
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public getMode(): MultiplayerMode {
+    return this.mode;
+  }
+
+  public isOnline(): boolean {
+    return this.mode === 'host' || this.mode === 'client';
+  }
+
+  public getLocalPlayerId(): string {
+    return this.localPlayerId;
+  }
+
+  public getPlayerName(): string {
+    return this.playerName;
+  }
+
+  public setPlayerName(rawName: string): void {
+    const next = sanitizePlayerName(rawName, this.playerName);
+    if (next === this.playerName) {
+      return;
+    }
+    this.playerName = next;
+    try {
+      window.localStorage.setItem(PLAYER_NAME_STORAGE_KEY, next);
+    } catch {
+      // Ignore
+    }
+    if (this.isOnline()) {
+      this.deps.localPlayer.setDisplayName(this.playerName);
+    }
+    if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'SET_NAME', name: this.playerName });
+    } else if (this.mode === 'host') {
+      this.broadcastServerInfo();
+    }
+    this.notifyListeners();
+  }
+
+  public getHostConfig(): HostServerConfig {
+    return { ...this.hostConfig };
+  }
+
+  public refreshServerList(): void {
+    this.directory.refresh();
+  }
+
+  public getUISnapshot(): MultiplayerUISnapshot {
+    this.pruneIncomingInvites();
+
+    const parties =
+      this.mode === 'host'
+        ? Array.from(this.hostParties.values()).map((p) => ({
+            ...p,
+            memberIds: [...p.memberIds],
+          }))
+        : this.mode === 'client'
+          ? this.clientParties.map((p) => ({ ...p, memberIds: [...p.memberIds] }))
+          : [];
+
+    const localParty =
+      parties.find((p) => p.memberIds.includes(this.localPlayerId)) ?? null;
+
+    const players: ServerPlayerSummary[] = [];
+    if (this.mode === 'host') {
+      players.push({
+        id: this.localPlayerId,
+        name: this.playerName,
+        hp: this.deps.localPlayer.getHp(),
+        maxHp: this.deps.localPlayer.maxHp,
+        alive: this.deps.localPlayer.isAlive(),
+        isHost: true,
+        isLocal: true,
+        partyId: this.getHostPlayerPartyId(this.localPlayerId),
+      });
+      for (const c of this.hostClients.values()) {
+        players.push({
+          id: c.id,
+          name: c.name,
+          hp: c.player.getHp(),
+          maxHp: c.player.maxHp,
+          alive: c.player.isAlive(),
+          isHost: false,
+          isLocal: false,
+          partyId: this.getHostPlayerPartyId(c.id),
+        });
+      }
+    } else if (this.mode === 'client') {
+      for (const p of this.clientPlayers.values()) {
+        players.push({
+          id: p.id,
+          name: p.name,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          alive: p.alive,
+          isHost: p.isHost,
+          isLocal: p.id === this.localPlayerId,
+          partyId: p.partyId,
+        });
+      }
+    }
+
+    return {
+      mode: this.mode,
+      playerName: this.playerName,
+      localPlayerId: this.localPlayerId,
+      hostConfig: { ...this.hostConfig },
+      hostTransportStatus: this.hostTransportStatus,
+      serverInfo:
+        this.mode === 'host'
+          ? this.buildHostServerInfo()
+          : this.mode === 'client'
+            ? this.clientServerInfo
+            : null,
+      players,
+      parties,
+      localParty,
+      incomingInvites: [...this.incomingInvites],
+      serverListings: this.directory.getListings(),
+      statusMessage: this.statusMessage,
+      lastError: this.lastError,
+    };
+  }
+
+  public getRemoteMapMarkers(): MapPlayerMarker[] {
+    const markers: MapPlayerMarker[] = [];
+    if (this.mode === 'host') {
+      const localParty = this.getHostPlayerParty(this.localPlayerId);
+      for (const c of this.hostClients.values()) {
+        const isPartyMember = Boolean(
+          localParty && localParty.memberIds.includes(c.id),
+        );
+        const isPartyLeader = Boolean(localParty && localParty.leaderId === c.id);
+        markers.push({
+          x: c.player.position.x,
+          y: c.player.position.y,
+          name: c.name,
+          isPartyMember,
+          isPartyLeader,
+        });
+      }
+    } else if (this.mode === 'client') {
+      const localParty =
+        this.clientParties.find((p) => p.memberIds.includes(this.localPlayerId)) ??
+        null;
+      for (const [id, vis] of this.clientRemoteVisuals) {
+        const state = this.clientPlayers.get(id);
+        const isPartyMember = Boolean(
+          localParty && localParty.memberIds.includes(id),
+        );
+        const isPartyLeader = Boolean(localParty && localParty.leaderId === id);
+        markers.push({
+          x: vis.player.position.x,
+          y: vis.player.position.y,
+          name: state?.name ?? '',
+          isPartyMember,
+          isPartyLeader,
+        });
+      }
+    }
+    return markers;
+  }
+
+  // ===========================================================================
+  // Hosting & Server Configuration
+  // ===========================================================================
+
+  public async startHosting(rawConfig: Partial<HostServerConfig>): Promise<boolean> {
+    this.cancelPendingFollow();
+    const nextConfig = this.normalizeHostConfig(rawConfig);
+    this.hostConfig = nextConfig;
+    this.saveHostConfig();
+    this.lastError = null;
+
+    // If we are currently the Party Host in ANOTHER server, instruct our party to follow us!
+    let transferToken: string | null = null;
+    const spawnPos = this.getTransferSpawnPosition();
+    if (this.mode === 'client' && this.isLocalPlayerPartyLeader()) {
+      transferToken = createTransferToken();
+      this.sendPartyTransferBeforeLeaving({
+        targetJoinCode: nextConfig.joinCode,
+        targetPassword: nextConfig.password,
+        spawnX: spawnPos.x,
+        spawnY: spawnPos.y,
+        leaderName: this.playerName,
+        transferToken,
+      });
+      await delayMs(140);
+      this.teardownCurrentSession(false);
+    } else if (this.mode === 'host') {
+      // Already hosting: apply config updates cleanly (including join code change)
+      return this.updateHostConfigLive(nextConfig);
+    } else if (this.mode === 'client' || this.mode === 'connecting') {
+      this.teardownCurrentSession(false);
+    }
+
+    this.deps.enemySystem.clearClientMirror();
+    this.deps.localPetalSystem.clearHostCooldownOverrides();
+    this.deps.localPlayer.setPosition(spawnPos.x, spawnPos.y);
+    resolveCircleMapCollision(
+      this.deps.localPlayer.position,
+      this.deps.localPlayer.radius,
+    );
+
+    this.mode = 'host';
+    this.localPlayerId = 'host';
+    this.deps.localPlayer.setDisplayName(this.playerName);
+    this.hostParties.clear();
+    this.hostPendingInvites.clear();
+    this.hostTransferTokens.clear();
+    this.incomingInvites = [];
+    this.statusMessage = `Hosting "${nextConfig.serverName}" (${nextConfig.joinCode})`;
+
+    if (transferToken) {
+      const partyId = `party_${this.hostPartySeq++}`;
+      this.hostParties.set(partyId, {
+        id: partyId,
+        leaderId: this.localPlayerId,
+        memberIds: [this.localPlayerId],
+      });
+      this.hostTransferTokens.set(transferToken, {
+        partyId,
+        expiresAt: Date.now() + TRANSFER_TOKEN_TTL_MS,
+      });
+    }
+
+    this.startHostTransport(nextConfig.joinCode);
+    this.startDirectoryAdvertising();
+    this.updateLocalPartyVisuals();
+    this.emitToast(`Server "${nextConfig.serverName}" started! Code: ${nextConfig.joinCode}`, 'success');
+    this.notifyListeners();
+    return true;
+  }
+
+  public async updateHostConfigLive(
+    rawConfig: Partial<HostServerConfig>,
+  ): Promise<boolean> {
+    const prevCode = this.hostConfig.joinCode;
+    const nextConfig = this.normalizeHostConfig(rawConfig);
+    this.hostConfig = nextConfig;
+    this.saveHostConfig();
+
+    if (this.mode !== 'host') {
+      this.notifyListeners();
+      return true;
+    }
+
+    // If the join code changed while hosting, migrate connected clients to the new join code!
+    if (nextConfig.joinCode !== prevCode) {
+      const token = createTransferToken();
+      const oldParties = Array.from(this.hostParties.values());
+
+      // Tell every connected client to follow onto the new join code
+      // (party members of the host follow at the host's exact position)
+      const hostParty = this.getHostPlayerParty(this.localPlayerId);
+      const hostSpawn = this.getTransferSpawnPosition();
+      for (const client of this.hostClients.values()) {
+        const clientPartyId = this.getHostPlayerPartyId(client.id);
+        const isInHostParty = Boolean(
+          hostParty && hostParty.memberIds.includes(client.id),
+        );
+        client.conn.send({
+          type: 'PARTY_FOLLOW_SERVER',
+          payload: {
+            targetJoinCode: nextConfig.joinCode,
+            targetPassword: nextConfig.password,
+            spawnX: isInHostParty ? hostSpawn.x : client.player.position.x,
+            spawnY: isInHostParty ? hostSpawn.y : client.player.position.y,
+            leaderName: this.playerName,
+            transferToken: clientPartyId ? `${token}_${clientPartyId}` : '',
+          },
+        });
+      }
+
+      await delayMs(140);
+      this.directory.stopAdvertising();
+      this.hostTransport?.destroy();
+      this.hostTransport = null;
+      this.clearAllHostClients();
+
+      // Re-seed transfer tokens for any party that contained the host
+      this.hostParties.clear();
+      this.hostPendingInvites.clear();
+      this.hostTransferTokens.clear();
+      for (const oldParty of oldParties) {
+        if (oldParty.memberIds.includes(this.localPlayerId)) {
+          const nextPartyId = `party_${this.hostPartySeq++}`;
+          this.hostParties.set(nextPartyId, {
+            id: nextPartyId,
+            leaderId: this.localPlayerId,
+            memberIds: [this.localPlayerId],
+          });
+          this.hostTransferTokens.set(`${token}_${oldParty.id}`, {
+            partyId: nextPartyId,
+            expiresAt: Date.now() + TRANSFER_TOKEN_TTL_MS,
+          });
+        }
+      }
+
+      // Re-bind transport to new join code
+      this.startHostTransport(nextConfig.joinCode);
+      this.startDirectoryAdvertising();
+      this.statusMessage = `Hosting "${nextConfig.serverName}" (${nextConfig.joinCode})`;
+      this.updateLocalPartyVisuals();
+      this.emitToast(`Join code changed to ${nextConfig.joinCode}`, 'info');
+      this.notifyListeners();
+      return true;
+    }
+
+    this.directory.updateAdvertisingVisibility(nextConfig.isPublic);
+    this.statusMessage = `Hosting "${nextConfig.serverName}" (${nextConfig.joinCode})`;
+    this.broadcastServerInfo();
+    this.emitToast('Server settings updated!', 'success');
+    this.notifyListeners();
+    return true;
+  }
+
+  public kickPlayerFromServer(targetPlayerId: string): void {
+    if (this.mode !== 'host' || targetPlayerId === this.localPlayerId) {
+      return;
+    }
+    const client = this.hostClients.get(targetPlayerId);
+    if (!client) {
+      return;
+    }
+    client.conn.send({
+      type: 'REJECT',
+      reason: 'kicked',
+      message: 'You were kicked from the server by the host.',
+    });
+    window.setTimeout(() => {
+      client.conn.close();
+    }, 60);
+    this.emitToast(`Kicked ${client.name} from the server.`, 'warn');
+  }
+
+  // ===========================================================================
+  // Joining & Leaving Servers
+  // ===========================================================================
+
+  public async joinServer(
+    rawJoinCode: string,
+    password = '',
+    options?: {
+      readonly requestedSpawn?: { readonly x: number; readonly y: number };
+      readonly partyTransfer?: {
+        readonly token: string;
+        readonly isLeader: boolean;
+        readonly leaderName: string;
+      };
+      readonly isAutomaticFollow?: boolean;
+    },
+  ): Promise<boolean> {
+    if (!options?.isAutomaticFollow) {
+      this.cancelPendingFollow();
+    }
+
+    const joinCode = normalizeJoinCode(rawJoinCode);
+    if (!joinCode) {
+      this.lastError = 'Please enter a join code.';
+      this.notifyListeners();
+      return false;
+    }
+
+    if (this.mode === 'host' && this.hostConfig.joinCode === joinCode) {
+      this.lastError = 'You are already hosting this server.';
+      this.notifyListeners();
+      return false;
+    }
+
+    this.lastError = null;
+
+    // Determine whether we are currently the Party Host leading a party to a new server!
+    let partyTransfer = options?.partyTransfer;
+    let requestedSpawn = options?.requestedSpawn;
+
+    if (
+      !options?.isAutomaticFollow &&
+      this.isOnline() &&
+      this.isLocalPlayerPartyLeader()
+    ) {
+      const party = this.getCurrentLocalParty();
+      const hasFollowers = Boolean(party && party.memberIds.length > 1);
+      if (hasFollowers) {
+        const spawnPos = this.getTransferSpawnPosition();
+        const token = createTransferToken();
+        requestedSpawn = spawnPos;
+        partyTransfer = {
+          token,
+          isLeader: true,
+          leaderName: this.playerName,
+        };
+        const payload: PartyFollowTransferPayload = {
+          targetJoinCode: joinCode,
+          targetPassword: password,
+          spawnX: spawnPos.x,
+          spawnY: spawnPos.y,
+          leaderName: this.playerName,
+          transferToken: token,
+        };
+
+        if (this.mode === 'host') {
+          this.dispatchHostPartyFollow(party!, payload);
+        } else if (this.mode === 'client') {
+          this.sendPartyTransferBeforeLeaving(payload);
+        }
+        await delayMs(150);
+      }
+    }
+
+    const epoch = ++this.clientConnectEpoch;
+    this.teardownCurrentSession(false);
+
+    this.mode = 'connecting';
+    this.statusMessage = `Connecting to ${joinCode}...`;
+    this.notifyListeners();
+
+    let conn: NetConnection;
+    try {
+      conn = await connectToServerTransport(joinCode, 10000);
+    } catch (err) {
+      if (epoch !== this.clientConnectEpoch) {
+        return false;
+      }
+      this.mode = 'solo';
+      this.localPlayerId = 'local';
+      this.statusMessage = null;
+      this.lastError =
+        err instanceof Error ? err.message : `Could not connect to "${joinCode}".`;
+      this.emitToast(this.lastError, 'error');
+      this.notifyListeners();
+      return false;
+    }
+
+    if (epoch !== this.clientConnectEpoch) {
+      conn.close();
+      return false;
+    }
+
+    // Complete HELLO -> WELCOME / REJECT handshake
+    return new Promise<boolean>((resolve) => {
+      let handshakeDone = false;
+
+      const failHandshake = (reason: string): void => {
+        if (handshakeDone) {
+          return;
+        }
+        handshakeDone = true;
+        window.clearTimeout(handshakeTimer);
+        conn.close();
+        if (epoch === this.clientConnectEpoch) {
+          this.mode = 'solo';
+          this.localPlayerId = 'local';
+          this.statusMessage = null;
+          this.lastError = reason;
+          this.emitToast(reason, 'error');
+          this.notifyListeners();
+        }
+        resolve(false);
+      };
+
+      const handshakeTimer = window.setTimeout(() => {
+        failHandshake(`Server "${joinCode}" did not respond in time.`);
+      }, 8000);
+
+      conn.onClose(() => {
+        if (!handshakeDone) {
+          failHandshake(`Connection to "${joinCode}" closed.`);
+          return;
+        }
+        if (this.clientConn === conn) {
+          this.handleUnexpectedClientDisconnect();
+        }
+      });
+
+      conn.onMessage((raw: NetMessage) => {
+        const msg = raw as HostToClientMessage;
+        if (!handshakeDone) {
+          if (msg.type === 'REJECT') {
+            failHandshake(msg.message);
+            return;
+          }
+          if (msg.type === 'WELCOME') {
+            handshakeDone = true;
+            window.clearTimeout(handshakeTimer);
+            if (epoch !== this.clientConnectEpoch) {
+              conn.close();
+              resolve(false);
+              return;
+            }
+            this.enterClientSession(conn, msg);
+            resolve(true);
+            return;
+          }
+          return;
+        }
+
+        if (this.clientConn === conn) {
+          this.handleClientMessage(msg);
+        }
+      });
+
+      conn.send({
+        type: 'HELLO',
+        name: this.playerName,
+        password,
+        equipped: this.getLocalEquippedSpecs(),
+        requestedSpawn,
+        partyTransfer,
+      });
+    });
+  }
+
+  public disconnectToSolo(): void {
+    this.cancelPendingFollow();
+    this.clientConnectEpoch++;
+    const wasOnline = this.isOnline();
+    this.teardownCurrentSession(true);
+    this.mode = 'solo';
+    this.localPlayerId = 'local';
+    this.statusMessage = null;
+    this.lastError = null;
+    this.deps.localPlayer.setDisplayName('');
+    this.deps.localPlayer.setPartyHighlight(false, false);
+    this.deps.localPetalSystem.clearHostCooldownOverrides();
+    if (wasOnline) {
+      this.emitToast('Returned to Solo play.', 'info');
+    }
+    this.notifyListeners();
+  }
+
+  // ===========================================================================
+  // Party Actions (Works seamlessly in both Host & Client modes)
+  // ===========================================================================
+
+  public createParty(): void {
+    if (this.mode === 'host') {
+      this.hostCreateParty(this.localPlayerId);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'PARTY_CREATE' });
+    }
+  }
+
+  public invitePlayerToParty(targetPlayerId: string): void {
+    if (this.mode === 'host') {
+      this.hostInviteToParty(this.localPlayerId, targetPlayerId);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'PARTY_INVITE', targetPlayerId });
+    }
+  }
+
+  public respondToPartyInvite(partyId: string, accept: boolean): void {
+    this.incomingInvites = this.incomingInvites.filter(
+      (inv) => inv.partyId !== partyId,
+    );
+    if (this.mode === 'host') {
+      this.hostRespondToInvite(this.localPlayerId, partyId, accept);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'PARTY_RESPOND_INVITE', partyId, accept });
+    }
+    this.notifyListeners();
+  }
+
+  public leaveParty(): void {
+    if (this.mode === 'host') {
+      this.hostLeaveParty(this.localPlayerId);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'PARTY_LEAVE' });
+    }
+  }
+
+  public kickFromParty(targetPlayerId: string): void {
+    if (this.mode === 'host') {
+      this.hostKickFromParty(this.localPlayerId, targetPlayerId);
+    } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'PARTY_KICK', targetPlayerId });
+    }
+  }
+
+  public notifyLocalRespawn(): void {
+    if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({ type: 'RESPAWN' });
+    }
+  }
+
+  // ===========================================================================
+  // Per-Frame Simulation & Rendering Entry Points (Called by Game.update)
+  // ===========================================================================
+
+  /**
+   * Advances Host-side multiplayer simulation (all remote players, enemies, combat, loot, snapshots).
+   */
+  public updateHostFrame(
+    deltaTime: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    const centerX = viewportWidth * 0.5;
+    const centerY = viewportHeight * 0.5;
+    const localHalfViewW = centerX / pixelsPerWorldUnit;
+    const localHalfViewH = centerY / pixelsPerWorldUnit;
+    const camX = this.deps.localPlayer.position.x;
+    const camY = this.deps.localPlayer.position.y;
+
+    // 1. Advance every remote player's movement & knockback effects
+    for (const client of this.hostClients.values()) {
+      const inp = client.lastInput;
+      if (client.player.isAlive()) {
+        if (inp.menuOpen) {
+          client.player.setVelocity(0, 0);
+          client.player.setLookOffset(0, 0);
+        } else {
+          this.deps.movementSystem.update(
+            client.player,
+            { x: inp.cursorOffsetX, y: inp.cursorOffsetY },
+            deltaTime,
+            {
+              keyboardMovement: inp.keyboardMovement,
+              keyboardDirection: { x: inp.keyboardDirX, y: inp.keyboardDirY },
+              speedMultiplier: inp.speedMultiplier,
+            },
+          );
+        }
+      }
+      client.player.updateEffects(deltaTime);
+      resolveCircleMapCollision(client.player.position, client.player.radius);
+      if (!client.player.isAlive() && !client.player.isDefeatedVisual()) {
+        client.player.setDefeatedVisual(true);
+      }
+    }
+
+    // 2. Build participants list (Host + all remote clients)
+    const participants: SimulationPlayerParticipant[] = [
+      {
+        id: this.localPlayerId,
+        player: this.deps.localPlayer,
+        partyId: this.getHostPlayerPartyId(this.localPlayerId),
+        halfViewW: localHalfViewW,
+        halfViewH: localHalfViewH,
+      },
+    ];
+    for (const client of this.hostClients.values()) {
+      participants.push({
+        id: client.id,
+        player: client.player,
+        partyId: this.getHostPlayerPartyId(client.id),
+        halfViewW: client.viewportHalfW,
+        halfViewH: client.viewportHalfH,
+      });
+    }
+
+    const hostHooks: MultiplayerEnemyHooks = {
+      isMultiplayerHost: true,
+      spawnRateMultiplier: this.hostConfig.spawnRateMultiplier,
+      localViewerId: this.localPlayerId,
+      localViewerPartyId: this.getHostPlayerPartyId(this.localPlayerId),
+      getPartyIdForPlayer: (pid) => this.getHostPlayerPartyId(pid),
+      onLootCollected: (drop, collector) =>
+        this.handleHostLootCollected(drop, collector),
+      onLootDespawned: (dropIds) => this.broadcastLootDespawn(dropIds),
+    };
+
+    // 3. Authoritative enemy simulation for all players
+    this.deps.enemySystem.updateSimulation(
+      participants,
+      deltaTime,
+      viewportWidth,
+      viewportHeight,
+      pixelsPerWorldUnit,
+      hostHooks,
+    );
+
+    // 4. Local Host petals + combat
+    this.deps.localPetalSystem.update(
+      this.deps.localPlayer,
+      this.deps.enemySystem.getEnemies(),
+      deltaTime,
+      centerX,
+      centerY,
+      pixelsPerWorldUnit,
+      camX,
+      camY,
+    );
+    if (this.deps.localPlayer.isAlive()) {
+      this.deps.combatSystem.update(
+        this.deps.localPetalSystem,
+        this.deps.enemySystem,
+        this.localPlayerId,
+      );
+    }
+
+    // 5. Remote players' petals + combat + visuals
+    const localParty = this.getHostPlayerParty(this.localPlayerId);
+    for (const client of this.hostClients.values()) {
+      const isPartyMember = Boolean(
+        localParty && localParty.memberIds.includes(client.id),
+      );
+      const isPartyLeader = Boolean(
+        localParty && localParty.leaderId === client.id,
+      );
+      client.player.setPartyHighlight(isPartyMember, isPartyLeader);
+
+      const screenX =
+        centerX + (client.player.position.x - camX) * pixelsPerWorldUnit;
+      const screenY =
+        centerY + (client.player.position.y - camY) * pixelsPerWorldUnit;
+      client.player.syncVisuals(screenX, screenY, pixelsPerWorldUnit);
+
+      if (client.player.isAlive()) {
+        client.petalSystem.view.visible = true;
+        client.petalSystem.update(
+          client.player,
+          this.deps.enemySystem.getEnemies(),
+          deltaTime,
+          centerX,
+          centerY,
+          pixelsPerWorldUnit,
+          camX,
+          camY,
+        );
+        this.deps.combatSystem.update(
+          client.petalSystem,
+          this.deps.enemySystem,
+          client.id,
+        );
+      } else {
+        client.petalSystem.view.visible = false;
+      }
+    }
+
+    // 6. Sync enemies & loot drops for all participants
+    this.deps.enemySystem.syncVisualsAndLoot(
+      this.deps.localPlayer,
+      deltaTime,
+      viewportWidth,
+      viewportHeight,
+      pixelsPerWorldUnit,
+      participants,
+      hostHooks,
+    );
+
+    // 7. Broadcast state snapshots to connected clients (~22 Hz)
+    this.hostSnapshotTimer += deltaTime;
+    if (this.hostSnapshotTimer >= SNAPSHOT_INTERVAL_SEC) {
+      this.hostSnapshotTimer = 0;
+      this.broadcastHostSnapshots();
+    }
+  }
+
+  /**
+   * Advances Client-side frame: sends input to Host and renders host-synced world state.
+   */
+  public updateClientFrame(
+    input: Omit<ClientInputState, 'seq'>,
+    deltaTime: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    pixelsPerWorldUnit: number,
+  ): void {
+    const centerX = viewportWidth * 0.5;
+    const centerY = viewportHeight * 0.5;
+    const camX = this.deps.localPlayer.position.x;
+    const camY = this.deps.localPlayer.position.y;
+
+    // 1. Send local input to Host (~30 Hz)
+    this.clientInputTimer += deltaTime;
+    if (
+      this.clientConn?.isOpen() &&
+      this.clientInputTimer >= CLIENT_INPUT_INTERVAL_SEC
+    ) {
+      this.clientInputTimer = 0;
+      this.clientInputSeq += 1;
+      this.clientConn.send({
+        type: 'INPUT',
+        input: {
+          ...input,
+          seq: this.clientInputSeq,
+        },
+      });
+    }
+
+    // 2. Sync local petals from Host snapshot (or fallback to normal local animation before 1st snapshot)
+    const selfSnapshot = this.clientPlayers.get(this.localPlayerId);
+    if (selfSnapshot && this.hasReceivedFirstSnapshot) {
+      if (this.deps.localPlayer.isAlive()) {
+        this.deps.localPetalSystem.syncFromHostPetals(
+          selfSnapshot.petals,
+          selfSnapshot.orbitAngle,
+          camX,
+          camY,
+          centerX,
+          centerY,
+          pixelsPerWorldUnit,
+        );
+      }
+    } else {
+      this.deps.localPetalSystem.update(
+        this.deps.localPlayer,
+        [],
+        deltaTime,
+        centerX,
+        centerY,
+        pixelsPerWorldUnit,
+        camX,
+        camY,
+      );
+    }
+
+    // 3. Interpolate & render remote players + their petals
+    for (const visual of this.clientRemoteVisuals.values()) {
+      visual.updateAndRender(
+        camX,
+        camY,
+        centerX,
+        centerY,
+        pixelsPerWorldUnit,
+        deltaTime,
+      );
+    }
+
+    // 4. Render host-authoritative enemies & loot drops
+    this.deps.enemySystem.syncFromHostSnapshot(
+      this.clientEnemies,
+      this.clientLoot,
+      camX,
+      camY,
+      viewportWidth,
+      viewportHeight,
+      pixelsPerWorldUnit,
+      deltaTime,
+    );
+  }
+
+  public refreshVisuals(): void {
+    for (const client of this.hostClients.values()) {
+      client.petalSystem.refreshVisuals();
+    }
+    for (const visual of this.clientRemoteVisuals.values()) {
+      visual.refreshPetalVisuals();
+    }
+  }
+
+  public destroy(): void {
+    this.cancelPendingFollow();
+    this.teardownCurrentSession(true);
+    this.unsubscribeInventory();
+    this.unsubscribeDirectory();
+    this.directory.destroy();
+    this.remotePlayersLayer.destroy({ children: true });
+    this.remotePetalsLayer.destroy({ children: true });
+    this.listeners.clear();
+  }
+
+  // ===========================================================================
+  // Internal Host Logic
+  // ===========================================================================
+
+  private startHostTransport(joinCode: string): void {
+    this.hostTransport = new HostServerTransport({
+      joinCode,
+      onConnection: (conn) => this.handleIncomingHostConnection(conn),
+      onStatusChange: (status) => {
+        this.hostTransportStatus = status;
+        if (status.onlineError) {
+          this.lastError = status.onlineError;
+        } else if (status.onlineReady) {
+          this.lastError = null;
+        }
+        this.notifyListeners();
+      },
+    });
+    this.hostTransportStatus = this.hostTransport.getStatus();
+  }
+
+  private startDirectoryAdvertising(): void {
+    this.directory.startAdvertising(
+      () => {
+        if (this.mode !== 'host') {
+          return null;
+        }
+        return {
+          joinCode: this.hostConfig.joinCode,
+          serverName: this.hostConfig.serverName,
+          hostName: this.playerName,
+          playerCount: 1 + this.hostClients.size,
+          playerLimit: this.hostConfig.playerLimit,
+          hasPassword: this.hostConfig.password.length > 0,
+          updatedAt: Date.now(),
+        };
+      },
+      this.hostConfig.isPublic,
+    );
+  }
+
+  private handleIncomingHostConnection(conn: NetConnection): void {
+    let registeredClientId: string | null = null;
+
+    conn.onMessage((raw: NetMessage) => {
+      const msg = raw as ClientToHostMessage;
+      if (!registeredClientId) {
+        if (msg.type !== 'HELLO') {
+          return;
+        }
+        registeredClientId = this.acceptHostClientHello(conn, msg);
+        return;
+      }
+
+      const client = this.hostClients.get(registeredClientId);
+      if (!client) {
+        return;
+      }
+      this.handleHostClientMessage(client, msg);
+    });
+
+    conn.onClose(() => {
+      if (registeredClientId) {
+        this.removeHostClient(registeredClientId);
+      }
+    });
+  }
+
+  private acceptHostClientHello(
+    conn: NetConnection,
+    msg: Extract<ClientToHostMessage, { type: 'HELLO' }>,
+  ): string | null {
+    if (this.mode !== 'host') {
+      conn.send({
+        type: 'REJECT',
+        reason: 'closed',
+        message: 'Server is no longer hosting.',
+      });
+      conn.close();
+      return null;
+    }
+
+    if (1 + this.hostClients.size >= this.hostConfig.playerLimit) {
+      conn.send({
+        type: 'REJECT',
+        reason: 'full',
+        message: `Server "${this.hostConfig.serverName}" is full (${this.hostConfig.playerLimit}/${this.hostConfig.playerLimit}).`,
+      });
+      conn.close();
+      return null;
+    }
+
+    if (
+      this.hostConfig.password.length > 0 &&
+      msg.password !== this.hostConfig.password
+    ) {
+      conn.send({
+        type: 'REJECT',
+        reason: 'wrong_password',
+        message: 'Incorrect server password.',
+      });
+      conn.close();
+      return null;
+    }
+
+    const clientId = `p_${this.hostClientSeq++}`;
+    const name = sanitizePlayerName(msg.name, `Player${this.hostClientSeq}`);
+
+    const spawnX =
+      msg.requestedSpawn && Number.isFinite(msg.requestedSpawn.x)
+        ? msg.requestedSpawn.x
+        : 0;
+    const spawnY =
+      msg.requestedSpawn && Number.isFinite(msg.requestedSpawn.y)
+        ? msg.requestedSpawn.y
+        : 0;
+
+    const player = new Player(spawnX, spawnY);
+    resolveCircleMapCollision(player.position, player.radius);
+    player.setDisplayName(name);
+
+    const petalSystem = new PetalSystem(null, GAME_CONFIG.petals.slotCount);
+    const equipped = Array.isArray(msg.equipped) ? msg.equipped : [];
+    petalSystem.setEquippedSpecs(equipped);
+
+    this.remotePlayersLayer.addChild(player.view);
+    this.remotePetalsLayer.addChild(petalSystem.view);
+
+    const record: HostClientRecord = {
+      id: clientId,
+      name,
+      conn,
+      player,
+      petalSystem,
+      equipped,
+      lastInput: {
+        seq: 0,
+        cursorOffsetX: 0,
+        cursorOffsetY: 0,
+        keyboardDirX: 0,
+        keyboardDirY: 0,
+        keyboardMovement: false,
+        speedMultiplier: 1,
+        menuOpen: false,
+        viewportHalfW: 12,
+        viewportHalfH: 8,
+      },
+      viewportHalfW: 12,
+      viewportHalfH: 8,
+      lastInputSeq: 0,
+    };
+
+    this.hostClients.set(clientId, record);
+
+    // Handle seamless local party re-creation if players followed a party host here
+    if (msg.partyTransfer && msg.partyTransfer.token) {
+      this.pruneExpiredTransferTokens();
+      const existing = this.hostTransferTokens.get(msg.partyTransfer.token);
+      if (existing) {
+        const party = this.hostParties.get(existing.partyId);
+        if (party && !party.memberIds.includes(clientId)) {
+          party.memberIds.push(clientId);
+          if (msg.partyTransfer.isLeader) {
+            // Leader arrived slightly after a follower: restore leader role
+            this.hostParties.set(party.id, {
+              ...party,
+              leaderId: clientId,
+            });
+          }
+        }
+      } else {
+        const partyId = `party_${this.hostPartySeq++}`;
+        this.hostParties.set(partyId, {
+          id: partyId,
+          leaderId: clientId,
+          memberIds: [clientId],
+        });
+        this.hostTransferTokens.set(msg.partyTransfer.token, {
+          partyId,
+          expiresAt: Date.now() + TRANSFER_TOKEN_TTL_MS,
+        });
+      }
+    }
+
+    conn.send({
+      type: 'WELCOME',
+      playerId: clientId,
+      serverInfo: this.buildHostServerInfo(),
+      spawnX: player.position.x,
+      spawnY: player.position.y,
+      players: this.buildAllNetPlayerStates(),
+      parties: this.buildPartiesArray(),
+    });
+
+    this.emitToast(`${name} joined the server.`, 'info');
+    this.broadcastToast(`${name} joined the server.`, 'info', clientId);
+    this.updateLocalPartyVisuals();
+    this.notifyListeners();
+    return clientId;
+  }
+
+  private handleHostClientMessage(
+    client: HostClientRecord,
+    msg: ClientToHostMessage,
+  ): void {
+    switch (msg.type) {
+      case 'INPUT':
+        client.lastInput = msg.input;
+        client.lastInputSeq = msg.input.seq;
+        client.viewportHalfW = clamp(msg.input.viewportHalfW || 12, 4, 40);
+        client.viewportHalfH = clamp(msg.input.viewportHalfH || 8, 4, 40);
+        break;
+
+      case 'LOADOUT':
+        client.equipped = Array.isArray(msg.equipped) ? msg.equipped : [];
+        client.petalSystem.setEquippedSpecs(client.equipped);
+        break;
+
+      case 'SET_NAME':
+        client.name = sanitizePlayerName(msg.name, client.name);
+        client.player.setDisplayName(client.name);
+        this.notifyListeners();
+        break;
+
+      case 'RESPAWN':
+        client.player.respawn(0, 0);
+        resolveCircleMapCollision(client.player.position, client.player.radius);
+        client.petalSystem.resetTransientStates();
+        break;
+
+      case 'PARTY_CREATE':
+        this.hostCreateParty(client.id);
+        break;
+
+      case 'PARTY_INVITE':
+        this.hostInviteToParty(client.id, msg.targetPlayerId);
+        break;
+
+      case 'PARTY_RESPOND_INVITE':
+        this.hostRespondToInvite(client.id, msg.partyId, msg.accept);
+        break;
+
+      case 'PARTY_LEAVE':
+        this.hostLeaveParty(client.id);
+        break;
+
+      case 'PARTY_KICK':
+        this.hostKickFromParty(client.id, msg.targetPlayerId);
+        break;
+
+      case 'PARTY_TRANSFER_REQUEST': {
+        const party = this.getHostPlayerParty(client.id);
+        if (!party || party.leaderId !== client.id) {
+          return;
+        }
+        this.dispatchHostPartyFollow(party, msg.payload, client.id);
+        break;
+      }
+
+      case 'HELLO':
+        break;
+    }
+  }
+
+  private removeHostClient(clientId: string): void {
+    const client = this.hostClients.get(clientId);
+    if (!client) {
+      return;
+    }
+    this.hostClients.delete(clientId);
+    this.hostPendingInvites.delete(clientId);
+    this.hostLeaveParty(clientId);
+
+    if (client.player.view.parent) {
+      client.player.view.parent.removeChild(client.player.view);
+    }
+    client.player.destroy();
+
+    if (client.petalSystem.view.parent) {
+      client.petalSystem.view.parent.removeChild(client.petalSystem.view);
+    }
+    client.petalSystem.destroy();
+
+    this.emitToast(`${client.name} left the server.`, 'info');
+    this.broadcastToast(`${client.name} left the server.`, 'info');
+    this.notifyListeners();
+  }
+
+  private handleHostLootCollected(
+    drop: LootDrop,
+    collector: SimulationPlayerParticipant,
+  ): void {
+    const collectorName = this.getHostPlayerName(collector.id);
+    const party = this.getHostPlayerParty(collector.id);
+    const isPartyShare = Boolean(party && party.memberIds.length > 0);
+    const recipients = party ? [...party.memberIds] : [collector.id];
+
+    const petalName = PETAL_DEFINITIONS[drop.petalId]?.name ?? drop.petalId;
+    const rarityLabel = RARITY_META[drop.rarity]?.label ?? drop.rarity;
+
+    for (const recipientId of recipients) {
+      if (recipientId === this.localPlayerId) {
+        this.deps.inventoryManager.addPetal(drop.petalId, 1, drop.rarity);
+        if (isPartyShare && collector.id !== this.localPlayerId) {
+          this.emitToast(
+            `+1 ${rarityLabel} ${petalName} (Party: ${collectorName})`,
+            'success',
+          );
+        }
+      } else {
+        const target = this.hostClients.get(recipientId);
+        target?.conn.send({
+          type: 'LOOT_GRANT',
+          dropId: drop.id,
+          petalId: drop.petalId,
+          rarity: drop.rarity,
+          collectorId: collector.id,
+          collectorName,
+          isPartyShare,
+        });
+      }
+    }
+
+    // Immediately despawn this drop on all clients so no other party member sees it linger
+    this.broadcastLootDespawn([drop.id]);
+  }
+
+  private broadcastLootDespawn(dropIds: number[]): void {
+    if (dropIds.length === 0) {
+      return;
+    }
+    for (const client of this.hostClients.values()) {
+      client.conn.send({
+        type: 'LOOT_DESPAWN',
+        dropIds,
+      });
+    }
+  }
+
+  private broadcastHostSnapshots(): void {
+    if (this.hostClients.size === 0) {
+      return;
+    }
+    this.hostSnapshotTick += 1;
+    const serverInfo = this.buildHostServerInfo();
+    const players = this.buildAllNetPlayerStates();
+    const parties = this.buildPartiesArray();
+
+    for (const client of this.hostClients.values()) {
+      if (!client.conn.isOpen()) {
+        continue;
+      }
+      const partyId = this.getHostPlayerPartyId(client.id);
+      const enemies = this.deps.enemySystem.getEnemiesNearViewport(
+        client.player.position.x,
+        client.player.position.y,
+        client.viewportHalfW,
+        client.viewportHalfH,
+      );
+      const loot = this.deps.enemySystem.getVisibleLootForPlayer(
+        client.id,
+        partyId,
+      );
+
+      client.conn.send({
+        type: 'SNAPSHOT',
+        tick: this.hostSnapshotTick,
+        serverInfo,
+        players,
+        enemies,
+        loot,
+        parties,
+        yourInputSeq: client.lastInputSeq,
+      });
+    }
+  }
+
+  private buildAllNetPlayerStates(): NetPlayerState[] {
+    const out: NetPlayerState[] = [
+      {
+        id: this.localPlayerId,
+        name: this.playerName,
+        x: this.deps.localPlayer.position.x,
+        y: this.deps.localPlayer.position.y,
+        vx: this.deps.localPlayer.velocity.x,
+        vy: this.deps.localPlayer.velocity.y,
+        lookX: this.deps.localPlayer.getLookOffset().x,
+        lookY: this.deps.localPlayer.getLookOffset().y,
+        hp: this.deps.localPlayer.getHp(),
+        maxHp: this.deps.localPlayer.maxHp,
+        alive: this.deps.localPlayer.isAlive(),
+        defeatedVisual: this.deps.localPlayer.isDefeatedVisual(),
+        hitFlash: this.deps.localPlayer.getHitFlashTimer(),
+        partyId: this.getHostPlayerPartyId(this.localPlayerId),
+        isHost: true,
+        orbitAngle: this.deps.localPetalSystem.getOrbitAngle(),
+        petals: this.deps.localPetalSystem.getPetalNetStates(),
+      },
+    ];
+
+    for (const c of this.hostClients.values()) {
+      out.push({
+        id: c.id,
+        name: c.name,
+        x: c.player.position.x,
+        y: c.player.position.y,
+        vx: c.player.velocity.x,
+        vy: c.player.velocity.y,
+        lookX: c.player.getLookOffset().x,
+        lookY: c.player.getLookOffset().y,
+        hp: c.player.getHp(),
+        maxHp: c.player.maxHp,
+        alive: c.player.isAlive(),
+        defeatedVisual: c.player.isDefeatedVisual(),
+        hitFlash: c.player.getHitFlashTimer(),
+        partyId: this.getHostPlayerPartyId(c.id),
+        isHost: false,
+        orbitAngle: c.petalSystem.getOrbitAngle(),
+        petals: c.petalSystem.getPetalNetStates(),
+      });
+    }
+
+    return out;
+  }
+
+  private buildHostServerInfo(): ServerInfoSnapshot {
+    return {
+      serverName: this.hostConfig.serverName,
+      joinCode: this.hostConfig.joinCode,
+      hostId: this.localPlayerId,
+      hostName: this.playerName,
+      playerCount: 1 + this.hostClients.size,
+      playerLimit: this.hostConfig.playerLimit,
+      isPublic: this.hostConfig.isPublic,
+      hasPassword: this.hostConfig.password.length > 0,
+      spawnRateMultiplier: this.hostConfig.spawnRateMultiplier,
+    };
+  }
+
+  private broadcastServerInfo(): void {
+    const info = this.buildHostServerInfo();
+    for (const c of this.hostClients.values()) {
+      c.conn.send({ type: 'SERVER_INFO_UPDATED', serverInfo: info });
+    }
+  }
+
+  private broadcastToast(
+    message: string,
+    tone: ToastNotification['tone'],
+    excludeId?: string,
+  ): void {
+    for (const c of this.hostClients.values()) {
+      if (c.id === excludeId) {
+        continue;
+      }
+      c.conn.send({ type: 'TOAST', message, tone });
+    }
+  }
+
+  private sendToastToHostPlayerOrClient(
+    playerId: string,
+    message: string,
+    tone: ToastNotification['tone'],
+  ): void {
+    if (playerId === this.localPlayerId) {
+      this.emitToast(message, tone);
+    } else {
+      this.hostClients.get(playerId)?.conn.send({ type: 'TOAST', message, tone });
+    }
+  }
+
+  // --- Host-Authoritative Party Management ---
+
+  private getHostPlayerParty(playerId: string): PartyInfo | null {
+    for (const party of this.hostParties.values()) {
+      if (party.memberIds.includes(playerId)) {
+        return party;
+      }
+    }
+    return null;
+  }
+
+  private getHostPlayerPartyId(playerId: string): string | null {
+    return this.getHostPlayerParty(playerId)?.id ?? null;
+  }
+
+  private getHostPlayerName(playerId: string): string {
+    if (playerId === this.localPlayerId) {
+      return this.playerName;
+    }
+    return this.hostClients.get(playerId)?.name ?? 'Player';
+  }
+
+  private isHostPlayerPresent(playerId: string): boolean {
+    return playerId === this.localPlayerId || this.hostClients.has(playerId);
+  }
+
+  private buildPartiesArray(): PartyInfo[] {
+    return Array.from(this.hostParties.values()).map((p) => ({
+      id: p.id,
+      leaderId: p.leaderId,
+      memberIds: [...p.memberIds],
+    }));
+  }
+
+  private hostCreateParty(playerId: string): PartyInfo {
+    this.hostLeaveParty(playerId);
+    const id = `party_${this.hostPartySeq++}`;
+    const party: PartyInfo = {
+      id,
+      leaderId: playerId,
+      memberIds: [playerId],
+    };
+    this.hostParties.set(id, party);
+    this.sendToastToHostPlayerOrClient(playerId, 'Party created!', 'success');
+    this.updateLocalPartyVisuals();
+    this.notifyListeners();
+    return party;
+  }
+
+  private hostInviteToParty(inviterId: string, targetPlayerId: string): void {
+    if (inviterId === targetPlayerId || !this.isHostPlayerPresent(targetPlayerId)) {
+      return;
+    }
+
+    let party = this.getHostPlayerParty(inviterId);
+    if (!party) {
+      party = this.hostCreateParty(inviterId);
+    }
+    if (party.leaderId !== inviterId) {
+      this.sendToastToHostPlayerOrClient(
+        inviterId,
+        'Only the party host can invite players.',
+        'warn',
+      );
+      return;
+    }
+    if (party.memberIds.includes(targetPlayerId)) {
+      return;
+    }
+
+    let pending = this.hostPendingInvites.get(targetPlayerId);
+    if (!pending) {
+      pending = new Set<string>();
+      this.hostPendingInvites.set(targetPlayerId, pending);
+    }
+    pending.add(party.id);
+
+    const inviterName = this.getHostPlayerName(inviterId);
+    const targetName = this.getHostPlayerName(targetPlayerId);
+
+    if (targetPlayerId === this.localPlayerId) {
+      this.addIncomingInvite({
+        partyId: party.id,
+        inviterId,
+        inviterName,
+        receivedAt: Date.now(),
+      });
+    } else {
+      this.hostClients.get(targetPlayerId)?.conn.send({
+        type: 'PARTY_INVITE_RECEIVED',
+        partyId: party.id,
+        inviterId,
+        inviterName,
+      });
+    }
+
+    this.sendToastToHostPlayerOrClient(
+      inviterId,
+      `Invited ${targetName} to your party.`,
+      'info',
+    );
+    this.notifyListeners();
+  }
+
+  private hostRespondToInvite(
+    playerId: string,
+    partyId: string,
+    accept: boolean,
+  ): void {
+    const pending = this.hostPendingInvites.get(playerId);
+    if (!pending || !pending.has(partyId)) {
+      return;
+    }
+    pending.delete(partyId);
+
+    const party = this.hostParties.get(partyId);
+    if (!party) {
+      if (accept) {
+        this.sendToastToHostPlayerOrClient(
+          playerId,
+          'That party no longer exists.',
+          'warn',
+        );
+      }
+      return;
+    }
+
+    const playerName = this.getHostPlayerName(playerId);
+    if (!accept) {
+      this.sendToastToHostPlayerOrClient(
+        party.leaderId,
+        `${playerName} declined your party invite.`,
+        'info',
+      );
+      return;
+    }
+
+    // Leave any previous party cleanly
+    this.hostLeaveParty(playerId);
+
+    if (!party.memberIds.includes(playerId)) {
+      party.memberIds.push(playerId);
+    }
+
+    for (const memberId of party.memberIds) {
+      this.sendToastToHostPlayerOrClient(
+        memberId,
+        memberId === playerId
+          ? `Joined ${this.getHostPlayerName(party.leaderId)}'s party!`
+          : `${playerName} joined the party!`,
+        'success',
+      );
+    }
+
+    this.updateLocalPartyVisuals();
+    this.notifyListeners();
+  }
+
+  private hostLeaveParty(playerId: string): void {
+    const party = this.getHostPlayerParty(playerId);
+    if (!party) {
+      return;
+    }
+    const leavingName = this.getHostPlayerName(playerId);
+    const nextMembers = party.memberIds.filter((id) => id !== playerId);
+
+    if (nextMembers.length === 0) {
+      this.hostParties.delete(party.id);
+    } else {
+      const nextLeader =
+        party.leaderId === playerId ? nextMembers[0] : party.leaderId;
+      this.hostParties.set(party.id, {
+        id: party.id,
+        leaderId: nextLeader,
+        memberIds: nextMembers,
+      });
+
+      for (const memberId of nextMembers) {
+        this.sendToastToHostPlayerOrClient(
+          memberId,
+          party.leaderId === playerId
+            ? `${leavingName} left. ${this.getHostPlayerName(nextLeader)} is now Party Host.`
+            : `${leavingName} left the party.`,
+          'info',
+        );
+      }
+    }
+
+    this.updateLocalPartyVisuals();
+    this.notifyListeners();
+  }
+
+  private hostKickFromParty(leaderId: string, targetPlayerId: string): void {
+    const party = this.getHostPlayerParty(leaderId);
+    if (
+      !party ||
+      party.leaderId !== leaderId ||
+      targetPlayerId === leaderId ||
+      !party.memberIds.includes(targetPlayerId)
+    ) {
+      return;
+    }
+
+    const targetName = this.getHostPlayerName(targetPlayerId);
+    const nextMembers = party.memberIds.filter((id) => id !== targetPlayerId);
+    this.hostParties.set(party.id, {
+      ...party,
+      memberIds: nextMembers,
+    });
+
+    this.sendToastToHostPlayerOrClient(
+      targetPlayerId,
+      'You were removed from the party.',
+      'warn',
+    );
+    for (const memberId of nextMembers) {
+      this.sendToastToHostPlayerOrClient(
+        memberId,
+        `${targetName} was removed from the party.`,
+        'info',
+      );
+    }
+
+    this.updateLocalPartyVisuals();
+    this.notifyListeners();
+  }
+
+  /**
+   * Relays PARTY_FOLLOW_SERVER to every member of `party` except `excludeLeaderId`.
+   * If the Server Host itself is a member of that party (and not the leader),
+   * the Server Host ALSO follows the party leader to the new server!
+   */
+  private dispatchHostPartyFollow(
+    party: PartyInfo,
+    payload: PartyFollowTransferPayload,
+    excludeLeaderId: string = this.localPlayerId,
+  ): void {
+    let hostShouldFollowToo = false;
+
+    for (const memberId of party.memberIds) {
+      if (memberId === excludeLeaderId) {
+        continue;
+      }
+      if (memberId === this.localPlayerId) {
+        hostShouldFollowToo = true;
+      } else {
+        this.hostClients.get(memberId)?.conn.send({
+          type: 'PARTY_FOLLOW_SERVER',
+          payload,
+        });
+      }
+    }
+
+    if (hostShouldFollowToo) {
+      this.schedulePartyFollow(payload);
+    }
+  }
+
+  // ===========================================================================
+  // Internal Client Logic
+  // ===========================================================================
+
+  private enterClientSession(
+    conn: NetConnection,
+    welcome: Extract<HostToClientMessage, { type: 'WELCOME' }>,
+  ): void {
+    this.clientConn = conn;
+    this.mode = 'client';
+    this.localPlayerId = welcome.playerId;
+    this.clientServerInfo = welcome.serverInfo;
+    this.clientParties = welcome.parties;
+    this.clientEnemies = [];
+    this.clientLoot = [];
+    this.incomingInvites = [];
+    this.hasReceivedFirstSnapshot = false;
+    this.statusMessage = `Connected to "${welcome.serverInfo.serverName}" (${welcome.serverInfo.joinCode})`;
+    this.lastError = null;
+
+    // Clear any solo enemies/loot before mirroring host
+    this.deps.enemySystem.clearAllEnemies();
+    this.deps.enemySystem.clearAllLoot();
+    this.deps.enemySystem.clearClientMirror();
+
+    this.deps.localPlayer.respawn(welcome.spawnX, welcome.spawnY);
+    resolveCircleMapCollision(
+      this.deps.localPlayer.position,
+      this.deps.localPlayer.radius,
+    );
+    this.deps.localPlayer.setDisplayName(this.playerName);
+    this.deps.onForceRespawnReset?.();
+
+    this.applyClientPlayersState(welcome.players);
+    this.updateLocalPartyVisuals();
+
+    this.directory.recordRecentServer({
+      joinCode: welcome.serverInfo.joinCode,
+      serverName: welcome.serverInfo.serverName,
+      hostName: welcome.serverInfo.hostName,
+      playerCount: welcome.serverInfo.playerCount,
+      playerLimit: welcome.serverInfo.playerLimit,
+      hasPassword: welcome.serverInfo.hasPassword,
+    });
+
+    this.emitToast(
+      `Joined "${welcome.serverInfo.serverName}"!`,
+      'success',
+    );
+    this.notifyListeners();
+  }
+
+  private handleClientMessage(msg: HostToClientMessage): void {
+    switch (msg.type) {
+      case 'SNAPSHOT': {
+        this.hasReceivedFirstSnapshot = true;
+        const prevPlayersCount = this.clientPlayers.size;
+        const prevPartiesJson = JSON.stringify(this.clientParties);
+
+        this.clientServerInfo = msg.serverInfo;
+        this.clientParties = msg.parties;
+        this.clientEnemies = msg.enemies;
+        this.clientLoot = msg.loot;
+
+        this.applyClientPlayersState(msg.players);
+        this.updateLocalPartyVisuals();
+
+        // Notify UI listeners when roster/party state changes (or keep party HP bars fresh)
+        if (
+          this.clientPlayers.size !== prevPlayersCount ||
+          JSON.stringify(this.clientParties) !== prevPartiesJson ||
+          msg.tick % 6 === 0
+        ) {
+          this.notifyListeners();
+        }
+        break;
+      }
+
+      case 'LOOT_GRANT': {
+        this.deps.inventoryManager.addPetal(msg.petalId, 1, msg.rarity);
+        if (msg.isPartyShare && msg.collectorId !== this.localPlayerId) {
+          const petalName = PETAL_DEFINITIONS[msg.petalId]?.name ?? msg.petalId;
+          const rarityLabel = RARITY_META[msg.rarity]?.label ?? msg.rarity;
+          this.emitToast(
+            `+1 ${rarityLabel} ${petalName} (Party: ${msg.collectorName})`,
+            'success',
+          );
+        }
+        break;
+      }
+
+      case 'LOOT_DESPAWN': {
+        this.deps.enemySystem.removeClientLootByIds(msg.dropIds);
+        if (msg.dropIds.length > 0) {
+          const removedSet = new Set(msg.dropIds);
+          this.clientLoot = this.clientLoot.filter((l) => !removedSet.has(l.id));
+        }
+        break;
+      }
+
+      case 'PARTY_INVITE_RECEIVED': {
+        this.addIncomingInvite({
+          partyId: msg.partyId,
+          inviterId: msg.inviterId,
+          inviterName: msg.inviterName,
+          receivedAt: Date.now(),
+        });
+        this.emitToast(
+          `${msg.inviterName} invited you to their party!`,
+          'info',
+        );
+        this.notifyListeners();
+        break;
+      }
+
+      case 'PARTY_FOLLOW_SERVER': {
+        this.schedulePartyFollow(msg.payload);
+        break;
+      }
+
+      case 'SERVER_INFO_UPDATED': {
+        this.clientServerInfo = msg.serverInfo;
+        this.statusMessage = `Connected to "${msg.serverInfo.serverName}" (${msg.serverInfo.joinCode})`;
+        this.notifyListeners();
+        break;
+      }
+
+      case 'TOAST': {
+        this.emitToast(msg.message, msg.tone);
+        break;
+      }
+
+      case 'REJECT': {
+        this.lastError = msg.message;
+        this.emitToast(msg.message, 'error');
+        this.teardownCurrentSession(true);
+        this.mode = 'solo';
+        this.localPlayerId = 'local';
+        this.statusMessage = null;
+        this.notifyListeners();
+        break;
+      }
+
+      case 'WELCOME':
+        break;
+    }
+  }
+
+  private applyClientPlayersState(players: readonly NetPlayerState[]): void {
+    const nextMap = new Map<string, NetPlayerState>();
+    const seenRemoteIds = new Set<string>();
+    const localParty =
+      this.clientParties.find((p) => p.memberIds.includes(this.localPlayerId)) ??
+      null;
+
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      nextMap.set(p.id, p);
+
+      if (p.id === this.localPlayerId) {
+        // Reconcile local player with host-authoritative state
+        const lp = this.deps.localPlayer;
+        const dx = p.x - lp.position.x;
+        const dy = p.y - lp.position.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 6.25 || !p.alive) {
+          lp.setPosition(p.x, p.y);
+        } else if (distSq > 0.0025) {
+          lp.setPosition(lp.position.x + dx * 0.28, lp.position.y + dy * 0.28);
+        }
+
+        const wasDead = !lp.isAlive();
+        lp.applyAuthoritativeHealth(p.hp, p.alive, p.hitFlash);
+        if (wasDead && p.alive) {
+          lp.setDefeatedVisual(false);
+          this.deps.onForceRespawnReset?.();
+        }
+        continue;
+      }
+
+      seenRemoteIds.add(p.id);
+      const isPartyMember = Boolean(
+        localParty && localParty.memberIds.includes(p.id),
+      );
+      const isPartyLeader = Boolean(localParty && localParty.leaderId === p.id);
+
+      let visual = this.clientRemoteVisuals.get(p.id);
+      if (!visual) {
+        visual = new RemotePlayerVisual(p);
+        this.clientRemoteVisuals.set(p.id, visual);
+        this.remotePlayersLayer.addChild(visual.player.view);
+        this.remotePetalsLayer.addChild(visual.petalContainer);
+      }
+      visual.applySnapshot(p, isPartyMember, isPartyLeader);
+    }
+
+    for (const [id, visual] of this.clientRemoteVisuals) {
+      if (!seenRemoteIds.has(id)) {
+        visual.destroy();
+        this.clientRemoteVisuals.delete(id);
+      }
+    }
+
+    this.clientPlayers = nextMap;
+  }
+
+  private handleUnexpectedClientDisconnect(): void {
+    // If we are already following the party host to another server, don't overwrite the follow!
+    if (this.pendingFollowTimer !== null) {
+      this.clientConn = null;
+      return;
+    }
+    this.teardownCurrentSession(true);
+    this.mode = 'solo';
+    this.localPlayerId = 'local';
+    this.statusMessage = null;
+    this.lastError = 'Disconnected from server.';
+    this.deps.localPlayer.setDisplayName('');
+    this.deps.localPlayer.setPartyHighlight(false, false);
+    this.deps.localPetalSystem.clearHostCooldownOverrides();
+    this.emitToast('Disconnected from server.', 'warn');
+    this.notifyListeners();
+  }
+
+  private schedulePartyFollow(payload: PartyFollowTransferPayload): void {
+    this.cancelPendingFollow();
+    const targetCode = normalizeJoinCode(payload.targetJoinCode);
+    if (!targetCode) {
+      return;
+    }
+
+    this.emitToast(
+      `Following ${payload.leaderName} to server ${targetCode}...`,
+      'info',
+    );
+
+    const attemptFollow = async (attempt: number): Promise<void> => {
+      const ok = await this.joinServer(targetCode, payload.targetPassword, {
+        requestedSpawn: { x: payload.spawnX, y: payload.spawnY },
+        partyTransfer: payload.transferToken
+          ? {
+              token: payload.transferToken,
+              isLeader: false,
+              leaderName: payload.leaderName,
+            }
+          : undefined,
+        isAutomaticFollow: true,
+      });
+
+      if (!ok && attempt < 4) {
+        this.pendingFollowTimer = window.setTimeout(() => {
+          this.pendingFollowTimer = null;
+          void attemptFollow(attempt + 1);
+        }, 700);
+      }
+    };
+
+    // Wait briefly so the Party Host has time to register/arrive on the target server
+    this.pendingFollowTimer = window.setTimeout(() => {
+      this.pendingFollowTimer = null;
+      void attemptFollow(1);
+    }, 450);
+  }
+
+  private cancelPendingFollow(): void {
+    if (this.pendingFollowTimer !== null) {
+      window.clearTimeout(this.pendingFollowTimer);
+      this.pendingFollowTimer = null;
+    }
+  }
+
+  private sendPartyTransferBeforeLeaving(
+    payload: PartyFollowTransferPayload,
+  ): void {
+    if (this.mode === 'client' && this.clientConn?.isOpen()) {
+      this.clientConn.send({
+        type: 'PARTY_TRANSFER_REQUEST',
+        payload,
+      });
+    }
+  }
+
+  // ===========================================================================
+  // Helpers & Cleanup
+  // ===========================================================================
+
+  private getCurrentLocalParty(): PartyInfo | null {
+    if (this.mode === 'host') {
+      return this.getHostPlayerParty(this.localPlayerId);
+    }
+    if (this.mode === 'client') {
+      return (
+        this.clientParties.find((p) => p.memberIds.includes(this.localPlayerId)) ??
+        null
+      );
+    }
+    return null;
+  }
+
+  private isLocalPlayerPartyLeader(): boolean {
+    const party = this.getCurrentLocalParty();
+    return Boolean(party && party.leaderId === this.localPlayerId);
+  }
+
+  private getTransferSpawnPosition(): { x: number; y: number } {
+    if (!this.deps.localPlayer.isAlive()) {
+      return { x: 0, y: 0 };
+    }
+    return {
+      x: this.deps.localPlayer.position.x,
+      y: this.deps.localPlayer.position.y,
+    };
+  }
+
+  private getLocalEquippedSpecs(): (EquippedPetalSpec | null)[] {
+    return this.deps.inventoryManager
+      .getEquippedSlots()
+      .map((slot) =>
+        slot ? { petalId: slot.petalId, rarity: slot.rarity } : null,
+      );
+  }
+
+  private updateLocalPartyVisuals(): void {
+    const party = this.getCurrentLocalParty();
+    if (party) {
+      this.deps.localPlayer.setPartyHighlight(
+        true,
+        party.leaderId === this.localPlayerId,
+      );
+    } else {
+      this.deps.localPlayer.setPartyHighlight(false, false);
+    }
+  }
+
+  private addIncomingInvite(invite: PartyInviteInfo): void {
+    this.incomingInvites = [
+      invite,
+      ...this.incomingInvites.filter((i) => i.partyId !== invite.partyId),
+    ];
+  }
+
+  private pruneIncomingInvites(): void {
+    const now = Date.now();
+    this.incomingInvites = this.incomingInvites.filter(
+      (i) => now - i.receivedAt <= INVITE_TTL_MS,
+    );
+  }
+
+  private pruneExpiredTransferTokens(): void {
+    const now = Date.now();
+    for (const [token, entry] of this.hostTransferTokens) {
+      if (entry.expiresAt < now) {
+        this.hostTransferTokens.delete(token);
+      }
+    }
+  }
+
+  private clearAllHostClients(): void {
+    for (const client of this.hostClients.values()) {
+      client.conn.close();
+      if (client.player.view.parent) {
+        client.player.view.parent.removeChild(client.player.view);
+      }
+      client.player.destroy();
+      if (client.petalSystem.view.parent) {
+        client.petalSystem.view.parent.removeChild(client.petalSystem.view);
+      }
+      client.petalSystem.destroy();
+    }
+    this.hostClients.clear();
+  }
+
+  private teardownCurrentSession(notifyClientsOfClose: boolean): void {
+    if (this.mode === 'host') {
+      if (notifyClientsOfClose) {
+        for (const client of this.hostClients.values()) {
+          client.conn.send({
+            type: 'REJECT',
+            reason: 'closed',
+            message: 'The host stopped the server.',
+          });
+        }
+      }
+      this.directory.stopAdvertising();
+      this.hostTransport?.destroy();
+      this.hostTransport = null;
+      this.hostTransportStatus = null;
+      this.clearAllHostClients();
+      this.hostParties.clear();
+      this.hostPendingInvites.clear();
+      this.hostTransferTokens.clear();
+    }
+
+    if (this.clientConn) {
+      const old = this.clientConn;
+      this.clientConn = null;
+      old.close();
+    }
+
+    for (const visual of this.clientRemoteVisuals.values()) {
+      visual.destroy();
+    }
+    this.clientRemoteVisuals.clear();
+    this.clientPlayers.clear();
+    this.clientParties = [];
+    this.clientEnemies = [];
+    this.clientLoot = [];
+    this.clientServerInfo = null;
+    this.hasReceivedFirstSnapshot = false;
+    this.incomingInvites = [];
+    this.deps.enemySystem.clearClientMirror();
+  }
+
+  private normalizeHostConfig(raw: Partial<HostServerConfig>): HostServerConfig {
+    const merged: HostServerConfig = {
+      ...this.hostConfig,
+      ...raw,
+    };
+    const normalizedCode =
+      normalizeJoinCode(merged.joinCode) || generateRandomJoinCode(6);
+    return {
+      serverName: sanitizeServerName(merged.serverName, 'Flower Meadow'),
+      joinCode: normalizedCode,
+      playerLimit: clamp(
+        Math.round(merged.playerLimit || 8),
+        MIN_PLAYER_LIMIT,
+        MAX_PLAYER_LIMIT,
+      ),
+      isPublic: Boolean(merged.isPublic),
+      password: (merged.password ?? '').slice(0, 32),
+      spawnRateMultiplier: clamp(
+        Number.isFinite(merged.spawnRateMultiplier)
+          ? merged.spawnRateMultiplier
+          : 1.0,
+        0.25,
+        3.0,
+      ),
+    };
+  }
+
+  private saveHostConfig(): void {
+    try {
+      window.localStorage.setItem(
+        HOST_CONFIG_STORAGE_KEY,
+        JSON.stringify(this.hostConfig),
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  private emitToast(
+    message: string,
+    tone: ToastNotification['tone'] = 'info',
+  ): void {
+    this.deps.onToast?.({
+      id: this.toastSeq++,
+      message,
+      tone,
+    });
+  }
+
+  private notifyListeners(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
