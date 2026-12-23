@@ -954,11 +954,16 @@ export class MultiplayerUI {
     if (isHosting && snap.serverInfo) {
       this.hostStatusBanner.hidden = false;
       const transport = snap.hostTransportStatus;
-      const netLabel = transport?.onlineReady
-        ? 'Online WebRTC + Local Active'
-        : transport?.onlineError
-          ? 'Local Active (Online WebRTC unavailable)'
-          : 'Starting Online WebRTC...';
+      const netLabel =
+        transport?.peerReady && transport?.relayReady
+          ? 'Online Ready (P2P + Relay)'
+          : transport?.relayReady
+            ? 'Online Ready (Relay)'
+            : transport?.peerReady
+              ? 'Online Ready (P2P)'
+              : transport?.onlineError
+                ? 'Local Only (Online unavailable)'
+                : 'Connecting Online...';
       this.hostStatusBanner.textContent = `Hosting "${snap.serverInfo.serverName}" • Code: ${snap.serverInfo.joinCode} • ${netLabel}`;
       this.hostStatusBanner.className =
         'mp-host-status outlined-text ' +

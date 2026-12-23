@@ -1,7 +1,11 @@
 import Peer, { type DataConnection } from 'peerjs';
+import { DEFAULT_MQTT_WSS_BROKERS, MqttWssClient } from './MqttWssClient';
 import { codeToPeerId, normalizeJoinCode, type NetMessage } from './protocol';
 
 const LOCAL_NET_CHANNEL_NAME = 'flowerio-net-v1';
+const RELAY_TOPIC_PREFIX = 'flowerio/v1/r/';
+const RELAY_HEARTBEAT_INTERVAL_MS = 5000;
+const RELAY_STALE_TIMEOUT_MS = 18000;
 
 const PEER_OPTIONS = {
   debug: 0,
@@ -10,13 +14,14 @@ const PEER_OPTIONS = {
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
     ],
   },
 };
 
 export interface NetConnection {
   readonly id: string;
-  readonly kind: 'peerjs' | 'local';
+  readonly kind: 'peerjs' | 'local' | 'relay';
   isOpen(): boolean;
   send(msg: NetMessage): void;
   close(): void;
@@ -26,6 +31,8 @@ export interface NetConnection {
 
 export interface HostTransportStatus {
   readonly localReady: boolean;
+  readonly peerReady: boolean;
+  readonly relayReady: boolean;
   readonly onlineReady: boolean;
   readonly onlineError: string | null;
 }
@@ -67,6 +74,43 @@ type LocalEnvelope =
       readonly to: string;
     };
 
+type RelayEnvelope =
+  | {
+      readonly kind: 'RELAY_CONNECT';
+      readonly clientId: string;
+      readonly joinCode: string;
+    }
+  | {
+      readonly kind: 'RELAY_CONNECTED';
+      readonly hostToken: string;
+      readonly clientId: string;
+      readonly joinCode: string;
+    }
+  | {
+      readonly kind: 'RELAY_DATA';
+      readonly from: string;
+      readonly to: string;
+      readonly payload: NetMessage;
+    }
+  | {
+      readonly kind: 'RELAY_HEARTBEAT';
+      readonly from: string;
+      readonly to: string;
+    }
+  | {
+      readonly kind: 'RELAY_CLOSE';
+      readonly from: string;
+      readonly to: string;
+    };
+
+function relayHostTopic(joinCode: string): string {
+  return `${RELAY_TOPIC_PREFIX}${joinCode}/h`;
+}
+
+function relayClientTopic(joinCode: string, clientId: string): string {
+  return `${RELAY_TOPIC_PREFIX}${joinCode}/c/${clientId}`;
+}
+
 function createUniqueToken(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 }
@@ -89,7 +133,9 @@ class PeerJsConnection implements NetConnection {
   private readonly conn: DataConnection;
   private readonly messageListeners = new Set<(msg: NetMessage) => void>();
   private readonly closeListeners = new Set<() => void>();
-  private open = true;
+  private readonly pendingIncoming: NetMessage[] = [];
+  private readonly pendingOutgoing: NetMessage[] = [];
+  private open: boolean;
   private closed = false;
 
   constructor(id: string, conn: DataConnection) {
@@ -98,17 +144,36 @@ class PeerJsConnection implements NetConnection {
     this.open = conn.open;
 
     conn.on('open', () => {
+      if (this.closed) {
+        return;
+      }
       this.open = true;
+      while (this.pendingOutgoing.length > 0 && !this.closed && this.conn.open) {
+        const next = this.pendingOutgoing.shift()!;
+        try {
+          this.conn.send(next);
+        } catch {
+          this.handleClosed();
+          return;
+        }
+      }
     });
+
+    // Attach 'data' immediately (even before 'open') so initial HELLO packets are never missed
     conn.on('data', (raw: unknown) => {
       if (this.closed || !raw || typeof raw !== 'object') {
         return;
       }
       const msg = raw as NetMessage;
+      if (this.messageListeners.size === 0) {
+        this.pendingIncoming.push(msg);
+        return;
+      }
       for (const listener of this.messageListeners) {
         listener(msg);
       }
     });
+
     conn.on('close', () => {
       this.handleClosed();
     });
@@ -118,11 +183,17 @@ class PeerJsConnection implements NetConnection {
   }
 
   public isOpen(): boolean {
-    return !this.closed && this.open && this.conn.open;
+    return !this.closed && (this.open || this.conn.open);
   }
 
   public send(msg: NetMessage): void {
-    if (this.closed || !this.conn.open) {
+    if (this.closed) {
+      return;
+    }
+    if (!this.conn.open) {
+      if (this.pendingOutgoing.length < 32) {
+        this.pendingOutgoing.push(msg);
+      }
       return;
     }
     try {
@@ -146,6 +217,10 @@ class PeerJsConnection implements NetConnection {
 
   public onMessage(cb: (msg: NetMessage) => void): void {
     this.messageListeners.add(cb);
+    while (this.pendingIncoming.length > 0 && !this.closed) {
+      const msg = this.pendingIncoming.shift()!;
+      cb(msg);
+    }
   }
 
   public onClose(cb: () => void): void {
@@ -158,6 +233,8 @@ class PeerJsConnection implements NetConnection {
     }
     this.closed = true;
     this.open = false;
+    this.pendingIncoming.length = 0;
+    this.pendingOutgoing.length = 0;
     for (const listener of this.closeListeners) {
       listener();
     }
@@ -270,6 +347,132 @@ class LocalBroadcastConnection implements NetConnection {
   }
 }
 
+class MqttRelayConnection implements NetConnection {
+  public readonly id: string;
+  public readonly kind = 'relay' as const;
+
+  private readonly mqtt: MqttWssClient;
+  private readonly targetTopic: string;
+  private readonly localId: string;
+  private readonly remoteId: string;
+  private readonly messageListeners = new Set<(msg: NetMessage) => void>();
+  private readonly closeListeners = new Set<() => void>();
+  private readonly pendingIncoming: NetMessage[] = [];
+  private readonly onDestroySelf?: () => void;
+  private lastActivityAt = Date.now();
+  private closed = false;
+
+  constructor(
+    id: string,
+    mqtt: MqttWssClient,
+    targetTopic: string,
+    localId: string,
+    remoteId: string,
+    onDestroySelf?: () => void,
+  ) {
+    this.id = id;
+    this.mqtt = mqtt;
+    this.targetTopic = targetTopic;
+    this.localId = localId;
+    this.remoteId = remoteId;
+    this.onDestroySelf = onDestroySelf;
+  }
+
+  public isOpen(): boolean {
+    return !this.closed && this.mqtt.isConnected();
+  }
+
+  public getLastActivityAt(): number {
+    return this.lastActivityAt;
+  }
+
+  public markActivity(): void {
+    this.lastActivityAt = Date.now();
+  }
+
+  public deliverIncoming(msg: NetMessage): void {
+    if (this.closed) {
+      return;
+    }
+    this.lastActivityAt = Date.now();
+    if (this.messageListeners.size === 0) {
+      this.pendingIncoming.push(msg);
+      return;
+    }
+    for (const listener of this.messageListeners) {
+      listener(msg);
+    }
+  }
+
+  public deliverRemoteClose(): void {
+    this.finalizeClose();
+  }
+
+  public sendHeartbeat(): void {
+    if (this.closed) {
+      return;
+    }
+    const env: RelayEnvelope = {
+      kind: 'RELAY_HEARTBEAT',
+      from: this.localId,
+      to: this.remoteId,
+    };
+    this.mqtt.publish(this.targetTopic, JSON.stringify(env));
+  }
+
+  public send(msg: NetMessage): void {
+    if (this.closed) {
+      return;
+    }
+    const env: RelayEnvelope = {
+      kind: 'RELAY_DATA',
+      from: this.localId,
+      to: this.remoteId,
+      payload: msg,
+    };
+    this.mqtt.publish(this.targetTopic, JSON.stringify(env));
+  }
+
+  public close(): void {
+    if (this.closed) {
+      return;
+    }
+    const env: RelayEnvelope = {
+      kind: 'RELAY_CLOSE',
+      from: this.localId,
+      to: this.remoteId,
+    };
+    this.mqtt.publish(this.targetTopic, JSON.stringify(env));
+    this.finalizeClose();
+  }
+
+  public onMessage(cb: (msg: NetMessage) => void): void {
+    this.messageListeners.add(cb);
+    while (this.pendingIncoming.length > 0 && !this.closed) {
+      const msg = this.pendingIncoming.shift()!;
+      cb(msg);
+    }
+  }
+
+  public onClose(cb: () => void): void {
+    this.closeListeners.add(cb);
+  }
+
+  private finalizeClose(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.pendingIncoming.length = 0;
+    for (const listener of this.closeListeners) {
+      listener();
+    }
+    this.messageListeners.clear();
+    this.closeListeners.clear();
+    this.onDestroySelf?.();
+  }
+}
+
 export interface HostTransportOptions {
   readonly joinCode: string;
   readonly onConnection: (conn: NetConnection) => void;
@@ -277,8 +480,10 @@ export interface HostTransportOptions {
 }
 
 /**
- * Accepts incoming client connections over BOTH PeerJS (WebRTC online across computers)
- * and BroadcastChannel (instant same-origin local multi-tab).
+ * Accepts incoming client connections over ALL THREE transports simultaneously:
+ * 1. Local BroadcastChannel (same-PC instant, offline-capable)
+ * 2. Direct PeerJS WebRTC P2P (lowest latency when NAT permits)
+ * 3. Universal WSS Relay via MQTT-over-WSS (works behind 100% of Symmetric NATs & firewalls)
  */
 export class HostServerTransport {
   private readonly joinCode: string;
@@ -290,10 +495,14 @@ export class HostServerTransport {
   private readonly localConnections = new Map<string, LocalBroadcastConnection>();
   private peer: Peer | null = null;
   private readonly peerConnections = new Set<PeerJsConnection>();
+  private relayMqtt: MqttWssClient | null = null;
+  private readonly relayConnections = new Map<string, MqttRelayConnection>();
+  private relayHeartbeatTimer: number | null = null;
 
   private localReady = false;
-  private onlineReady = false;
-  private onlineError: string | null = null;
+  private peerReady = false;
+  private relayReady = false;
+  private peerError: string | null = null;
   private destroyed = false;
 
   constructor(options: HostTransportOptions) {
@@ -303,6 +512,7 @@ export class HostServerTransport {
     this.onStatusChange = options.onStatusChange;
 
     this.initLocalChannel();
+    this.initRelayTransport();
     this.initPeerJs();
   }
 
@@ -311,10 +521,14 @@ export class HostServerTransport {
   }
 
   public getStatus(): HostTransportStatus {
+    const onlineReady = this.peerReady || this.relayReady;
     return {
       localReady: this.localReady,
-      onlineReady: this.onlineReady,
-      onlineError: this.onlineError,
+      peerReady: this.peerReady,
+      relayReady: this.relayReady,
+      onlineReady,
+      // Only show a blocking error if BOTH PeerJS and WSS Relay failed
+      onlineError: onlineReady ? null : this.peerError,
     };
   }
 
@@ -324,10 +538,20 @@ export class HostServerTransport {
     }
     this.destroyed = true;
 
+    if (this.relayHeartbeatTimer !== null) {
+      window.clearInterval(this.relayHeartbeatTimer);
+      this.relayHeartbeatTimer = null;
+    }
+
     for (const conn of [...this.localConnections.values()]) {
       conn.close();
     }
     this.localConnections.clear();
+
+    for (const conn of [...this.relayConnections.values()]) {
+      conn.close();
+    }
+    this.relayConnections.clear();
 
     for (const conn of [...this.peerConnections]) {
       conn.close();
@@ -338,6 +562,11 @@ export class HostServerTransport {
       this.localChannel.onmessage = null;
       this.localChannel.close();
       this.localChannel = null;
+    }
+
+    if (this.relayMqtt) {
+      this.relayMqtt.destroy();
+      this.relayMqtt = null;
     }
 
     if (this.peer) {
@@ -424,6 +653,104 @@ export class HostServerTransport {
     this.emitStatus();
   }
 
+  private initRelayTransport(): void {
+    const hostTopic = relayHostTopic(this.joinCode);
+    const mqtt = new MqttWssClient({
+      onReady: () => {
+        if (this.destroyed) {
+          return;
+        }
+        this.relayReady = true;
+        this.emitStatus();
+      },
+      onDisconnect: () => {
+        if (this.destroyed) {
+          return;
+        }
+        this.relayReady = false;
+        this.emitStatus();
+      },
+      onMessage: (topic, payload) => {
+        if (this.destroyed || topic !== hostTopic || !payload) {
+          return;
+        }
+        let env: RelayEnvelope;
+        try {
+          env = JSON.parse(payload) as RelayEnvelope;
+        } catch {
+          return;
+        }
+        if (!env || typeof env !== 'object') {
+          return;
+        }
+
+        if (env.kind === 'RELAY_CONNECT' && env.joinCode === this.joinCode) {
+          const clientTopic = relayClientTopic(this.joinCode, env.clientId);
+          let conn = this.relayConnections.get(env.clientId);
+          if (!conn) {
+            conn = new MqttRelayConnection(
+              env.clientId,
+              mqtt,
+              clientTopic,
+              this.hostToken,
+              env.clientId,
+              () => {
+                this.relayConnections.delete(env.clientId);
+              },
+            );
+            this.relayConnections.set(env.clientId, conn);
+            this.onConnection(conn);
+          } else {
+            conn.markActivity();
+          }
+
+          const ack: RelayEnvelope = {
+            kind: 'RELAY_CONNECTED',
+            hostToken: this.hostToken,
+            clientId: env.clientId,
+            joinCode: this.joinCode,
+          };
+          mqtt.publish(clientTopic, JSON.stringify(ack));
+          return;
+        }
+
+        if (env.kind === 'RELAY_DATA' && env.to === this.hostToken) {
+          this.relayConnections.get(env.from)?.deliverIncoming(env.payload);
+          return;
+        }
+
+        if (env.kind === 'RELAY_HEARTBEAT' && env.to === this.hostToken) {
+          const conn = this.relayConnections.get(env.from);
+          if (conn) {
+            conn.markActivity();
+            conn.sendHeartbeat();
+          }
+          return;
+        }
+
+        if (env.kind === 'RELAY_CLOSE' && env.to === this.hostToken) {
+          this.relayConnections.get(env.from)?.deliverRemoteClose();
+        }
+      },
+    });
+    mqtt.subscribe(hostTopic);
+    this.relayMqtt = mqtt;
+
+    this.relayHeartbeatTimer = window.setInterval(() => {
+      if (this.destroyed) {
+        return;
+      }
+      const now = Date.now();
+      for (const conn of [...this.relayConnections.values()]) {
+        if (now - conn.getLastActivityAt() > RELAY_STALE_TIMEOUT_MS) {
+          conn.deliverRemoteClose();
+        } else {
+          conn.sendHeartbeat();
+        }
+      }
+    }, RELAY_HEARTBEAT_INTERVAL_MS);
+  }
+
   private initPeerJs(): void {
     try {
       const peerId = codeToPeerId(this.joinCode);
@@ -434,8 +761,8 @@ export class HostServerTransport {
         if (this.destroyed) {
           return;
         }
-        this.onlineReady = true;
-        this.onlineError = null;
+        this.peerReady = true;
+        this.peerError = null;
         this.emitStatus();
       });
 
@@ -444,38 +771,28 @@ export class HostServerTransport {
           dataConn.close();
           return;
         }
+        // Construct PeerJsConnection IMMEDIATELY so 'data' listeners are attached before 'open'
         const connId = createUniqueToken('peer');
-        const onReady = (): void => {
-          if (this.destroyed) {
-            dataConn.close();
-            return;
-          }
-          const wrapped = new PeerJsConnection(connId, dataConn);
-          this.peerConnections.add(wrapped);
-          wrapped.onClose(() => {
-            this.peerConnections.delete(wrapped);
-          });
-          this.onConnection(wrapped);
-        };
-
-        if (dataConn.open) {
-          onReady();
-        } else {
-          dataConn.once('open', onReady);
-        }
+        const wrapped = new PeerJsConnection(connId, dataConn);
+        this.peerConnections.add(wrapped);
+        wrapped.onClose(() => {
+          this.peerConnections.delete(wrapped);
+        });
+        this.onConnection(wrapped);
       });
 
       peer.on('error', (err: { type?: string; message?: string }) => {
         if (this.destroyed) {
           return;
         }
+        this.peerReady = false;
         if (err.type === 'unavailable-id') {
-          this.onlineReady = false;
-          this.onlineError = 'Join code is already in use online — choose another code.';
+          this.peerError =
+            'Direct P2P code already in use (WSS Relay still active).';
         } else {
-          this.onlineReady = false;
-          this.onlineError =
-            err.message || 'Online WebRTC signaling unavailable (local tabs still work).';
+          this.peerError =
+            err.message ||
+            'Direct P2P signaling unavailable (WSS Relay still active).';
         }
         this.emitStatus();
       });
@@ -484,11 +801,15 @@ export class HostServerTransport {
         if (this.destroyed || peer.destroyed) {
           return;
         }
-        this.onlineReady = false;
+        this.peerReady = false;
         this.emitStatus();
-        // Attempt gentle reconnect to signaling server if network blipped
         window.setTimeout(() => {
-          if (!this.destroyed && this.peer === peer && !peer.destroyed && peer.disconnected) {
+          if (
+            !this.destroyed &&
+            this.peer === peer &&
+            !peer.destroyed &&
+            peer.disconnected
+          ) {
             try {
               peer.reconnect();
             } catch {
@@ -498,16 +819,19 @@ export class HostServerTransport {
         }, 2500);
       });
     } catch {
-      this.onlineReady = false;
-      this.onlineError = 'WebRTC unavailable in this browser (local tabs still work).';
+      this.peerReady = false;
+      this.peerError = 'WebRTC unavailable in this browser.';
       this.emitStatus();
     }
   }
 }
 
 /**
- * Attempts to connect to a host via local BroadcastChannel first (fast, offline-capable
- * for same-origin tabs), then falls back to PeerJS WebRTC for cross-computer play.
+ * Connects to a host using:
+ * 1. Local BroadcastChannel probe (150ms, instant for same-PC tabs)
+ * 2. Direct PeerJS WebRTC P2P raced with Universal WSS Relay (starts after 900ms head-start
+ *    or immediately if PeerJS fails), so friends behind Symmetric NAT or strict firewalls
+ *    always connect cleanly in ~1–2s instead of timing out!
  */
 export async function connectToServerTransport(
   rawJoinCode: string,
@@ -518,14 +842,14 @@ export async function connectToServerTransport(
     throw new Error('Please enter a valid join code.');
   }
 
-  // 1. Probe local BroadcastChannel first (180ms)
-  const localConn = await tryConnectLocal(joinCode, 180);
+  // 1. Instant local same-origin probe
+  const localConn = await tryConnectLocal(joinCode, 160);
   if (localConn) {
     return localConn;
   }
 
-  // 2. Connect online via PeerJS WebRTC
-  return connectPeerJs(joinCode, timeoutMs);
+  // 2. Race direct WebRTC P2P and Universal WSS Relay
+  return connectOnlineWithRelayFallback(joinCode, timeoutMs);
 }
 
 function tryConnectLocal(
@@ -573,7 +897,11 @@ function tryConnectLocal(
         return;
       }
 
-      if (!settled && env.kind === 'LOCAL_CONNECTED' && env.clientId === clientId) {
+      if (
+        !settled &&
+        env.kind === 'LOCAL_CONNECTED' &&
+        env.clientId === clientId
+      ) {
         settled = true;
         window.clearTimeout(timer);
         hostToken = env.hostToken;
@@ -597,7 +925,12 @@ function tryConnectLocal(
         return;
       }
 
-      if (conn && hostToken && env.kind === 'LOCAL_CLOSE' && env.to === clientId) {
+      if (
+        conn &&
+        hostToken &&
+        env.kind === 'LOCAL_CLOSE' &&
+        env.to === clientId
+      ) {
         conn.deliverRemoteClose();
       }
     };
@@ -611,8 +944,124 @@ function tryConnectLocal(
   });
 }
 
-function connectPeerJs(joinCode: string, timeoutMs: number): Promise<NetConnection> {
+function connectOnlineWithRelayFallback(
+  joinCode: string,
+  timeoutMs: number,
+): Promise<NetConnection> {
   return new Promise<NetConnection>((resolve, reject) => {
+    let settled = false;
+    let relayStarted = false;
+    let peerFailed = false;
+    let relayFailed = false;
+    let peerErrMsg = '';
+    let relayErrMsg = '';
+    let cancelPeer: (() => void) | null = null;
+    let cancelRelay: (() => void) | null = null;
+
+    const finishSuccess = (
+      conn: NetConnection,
+      winner: 'peerjs' | 'relay',
+    ): void => {
+      if (settled) {
+        conn.close();
+        return;
+      }
+      settled = true;
+      window.clearTimeout(overallTimer);
+      window.clearTimeout(relayDelayTimer);
+      if (winner === 'peerjs') {
+        cancelRelay?.();
+      } else {
+        cancelPeer?.();
+      }
+      resolve(conn);
+    };
+
+    const maybeFinishFailure = (): void => {
+      if (settled) {
+        return;
+      }
+      if (peerFailed && relayFailed) {
+        settled = true;
+        window.clearTimeout(overallTimer);
+        window.clearTimeout(relayDelayTimer);
+        reject(
+          new Error(
+            relayErrMsg ||
+              peerErrMsg ||
+              `Could not find server "${joinCode}". Make sure the host has started the server.`,
+          ),
+        );
+      }
+    };
+
+    const startRelay = (): void => {
+      if (settled || relayStarted) {
+        return;
+      }
+      relayStarted = true;
+      const attempt = startRelayAttempt(joinCode, Math.max(4000, timeoutMs - 900));
+      cancelRelay = attempt.cancel;
+      attempt.promise.then(
+        (conn) => finishSuccess(conn, 'relay'),
+        (err) => {
+          relayFailed = true;
+          relayErrMsg =
+            err instanceof Error
+              ? err.message
+              : `No server found with code "${joinCode}".`;
+          maybeFinishFailure();
+        },
+      );
+    };
+
+    // Start direct PeerJS WebRTC first
+    const peerAttempt = startPeerJsAttempt(joinCode, timeoutMs);
+    cancelPeer = peerAttempt.cancel;
+    peerAttempt.promise.then(
+      (conn) => finishSuccess(conn, 'peerjs'),
+      (err) => {
+        peerFailed = true;
+        peerErrMsg =
+          err instanceof Error
+            ? err.message
+            : `PeerJS failed for "${joinCode}".`;
+        // If PeerJS failed early, start WSS Relay immediately without waiting!
+        window.clearTimeout(relayDelayTimer);
+        startRelay();
+        maybeFinishFailure();
+      },
+    );
+
+    // Give direct WebRTC a brief 900ms head-start, then also start Universal WSS Relay in parallel
+    const relayDelayTimer = window.setTimeout(() => {
+      startRelay();
+    }, 900);
+
+    const overallTimer = window.setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.clearTimeout(relayDelayTimer);
+      cancelPeer?.();
+      cancelRelay?.();
+      reject(
+        new Error(
+          `No server responded for code "${joinCode}". Check that the host is running the latest version and the join code matches.`,
+        ),
+      );
+    }, timeoutMs);
+  });
+}
+
+function startPeerJsAttempt(
+  joinCode: string,
+  timeoutMs: number,
+): { promise: Promise<NetConnection>; cancel: () => void } {
+  let cancelFn = (): void => {};
+
+  const promise = new Promise<NetConnection>((resolve, reject) => {
     let settled = false;
     const targetPeerId = codeToPeerId(joinCode);
     const peer = new Peer(PEER_OPTIONS);
@@ -637,15 +1086,20 @@ function connectPeerJs(joinCode: string, timeoutMs: number): Promise<NetConnecti
       reject(new Error(errMsg));
     };
 
+    cancelFn = () => cleanupOnFail('Cancelled');
+
     const timer = window.setTimeout(() => {
-      cleanupOnFail(`Timed out connecting to server "${joinCode}".`);
+      cleanupOnFail(`Direct WebRTC timed out for "${joinCode}".`);
     }, timeoutMs);
 
     peer.on('open', () => {
       if (settled) {
         return;
       }
-      dataConn = peer.connect(targetPeerId, { reliable: true });
+      dataConn = peer.connect(targetPeerId, {
+        reliable: true,
+        serialization: 'json',
+      });
 
       dataConn.on('open', () => {
         if (settled || !dataConn) {
@@ -653,7 +1107,10 @@ function connectPeerJs(joinCode: string, timeoutMs: number): Promise<NetConnecti
         }
         settled = true;
         window.clearTimeout(timer);
-        const wrapped = new PeerJsConnection(createUniqueToken('cli'), dataConn);
+        const wrapped = new PeerJsConnection(
+          createUniqueToken('cli'),
+          dataConn,
+        );
         wrapped.onClose(() => {
           try {
             peer.destroy();
@@ -687,4 +1144,280 @@ function connectPeerJs(joinCode: string, timeoutMs: number): Promise<NetConnecti
       }
     });
   });
+
+  return { promise, cancel: cancelFn };
+}
+
+function startRelayAttempt(
+  joinCode: string,
+  timeoutMs: number,
+): { promise: Promise<NetConnection>; cancel: () => void } {
+  let activeCancels: (() => void)[] = [];
+
+  const promise = new Promise<NetConnection>((resolve, reject) => {
+    let settled = false;
+    let remainingBrokers = DEFAULT_MQTT_WSS_BROKERS.length;
+    let secondaryTimer: number | null = null;
+
+    const cleanupAll = (winnerCancel?: () => void): void => {
+      if (secondaryTimer !== null) {
+        window.clearTimeout(secondaryTimer);
+        secondaryTimer = null;
+      }
+      for (const c of activeCancels) {
+        if (c !== winnerCancel) {
+          c();
+        }
+      }
+      activeCancels = [];
+    };
+
+    const overallTimer = window.setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupAll();
+      reject(
+        new Error(
+          `No server found with code "${joinCode}". Make sure the host has started the server.`,
+        ),
+      );
+    }, timeoutMs);
+
+    const launchBroker = (brokerUrl: string): void => {
+      if (settled) {
+        return;
+      }
+      const single = startSingleBrokerRelay(
+        joinCode,
+        brokerUrl,
+        Math.max(3000, timeoutMs),
+      );
+      activeCancels.push(single.cancel);
+      single.promise.then(
+        (conn) => {
+          if (settled) {
+            conn.close();
+            return;
+          }
+          settled = true;
+          window.clearTimeout(overallTimer);
+          cleanupAll(single.cancel);
+          resolve(conn);
+        },
+        () => {
+          remainingBrokers -= 1;
+          if (!settled && remainingBrokers <= 0) {
+            settled = true;
+            window.clearTimeout(overallTimer);
+            cleanupAll();
+            reject(
+              new Error(
+                `No server found with code "${joinCode}". Make sure the host has started the server.`,
+              ),
+            );
+          }
+        },
+      );
+    };
+
+    // Launch primary fast broker immediately (HiveMQ, ~32ms RTT)
+    launchBroker(DEFAULT_MQTT_WSS_BROKERS[0]);
+
+    // If primary hasn't matched in 1.8s, also probe secondary broker (EMQX) in case host fell back to it
+    if (DEFAULT_MQTT_WSS_BROKERS.length > 1) {
+      secondaryTimer = window.setTimeout(() => {
+        secondaryTimer = null;
+        for (let i = 1; i < DEFAULT_MQTT_WSS_BROKERS.length; i++) {
+          launchBroker(DEFAULT_MQTT_WSS_BROKERS[i]);
+        }
+      }, 1800);
+    }
+
+    activeCancels.push(() => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(overallTimer);
+        if (secondaryTimer !== null) {
+          window.clearTimeout(secondaryTimer);
+          secondaryTimer = null;
+        }
+      }
+    });
+  });
+
+  return {
+    promise,
+    cancel: () => {
+      for (const c of [...activeCancels]) {
+        c();
+      }
+      activeCancels = [];
+    },
+  };
+}
+
+function startSingleBrokerRelay(
+  joinCode: string,
+  brokerUrl: string,
+  timeoutMs: number,
+): { promise: Promise<NetConnection>; cancel: () => void } {
+  let cancelFn = (): void => {};
+
+  const promise = new Promise<NetConnection>((resolve, reject) => {
+    let settled = false;
+    const clientId = createUniqueToken('rcli');
+    const hostTopic = relayHostTopic(joinCode);
+    const clientTopic = relayClientTopic(joinCode, clientId);
+    let conn: MqttRelayConnection | null = null;
+    let hostToken: string | null = null;
+    let retryConnectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
+
+    const fail = (reason: string): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      if (retryConnectTimer !== null) {
+        window.clearInterval(retryConnectTimer);
+        retryConnectTimer = null;
+      }
+      if (heartbeatTimer !== null) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      mqtt.destroy();
+      reject(new Error(reason));
+    };
+
+    cancelFn = () => fail('Cancelled');
+
+    const timer = window.setTimeout(() => {
+      fail(`Relay timeout on ${brokerUrl}`);
+    }, timeoutMs);
+
+    const sendConnectProbe = (): void => {
+      if (settled || !mqtt.isConnected()) {
+        return;
+      }
+      const probe: RelayEnvelope = {
+        kind: 'RELAY_CONNECT',
+        clientId,
+        joinCode,
+      };
+      mqtt.publish(hostTopic, JSON.stringify(probe));
+    };
+
+    const mqtt = new MqttWssClient({
+      brokers: [brokerUrl],
+      autoReconnect: false,
+      onSubAck: () => {
+        if (settled) {
+          return;
+        }
+        sendConnectProbe();
+        if (retryConnectTimer === null) {
+          retryConnectTimer = window.setInterval(() => {
+            sendConnectProbe();
+          }, 800);
+        }
+      },
+      onDisconnect: () => {
+        if (!settled) {
+          fail('Relay broker disconnected');
+        } else if (conn) {
+          conn.deliverRemoteClose();
+        }
+      },
+      onMessage: (topic, payload) => {
+        if (topic !== clientTopic || !payload) {
+          return;
+        }
+        let env: RelayEnvelope;
+        try {
+          env = JSON.parse(payload) as RelayEnvelope;
+        } catch {
+          return;
+        }
+        if (!env || typeof env !== 'object') {
+          return;
+        }
+
+        if (
+          !settled &&
+          env.kind === 'RELAY_CONNECTED' &&
+          env.clientId === clientId &&
+          env.joinCode === joinCode
+        ) {
+          settled = true;
+          window.clearTimeout(timer);
+          if (retryConnectTimer !== null) {
+            window.clearInterval(retryConnectTimer);
+            retryConnectTimer = null;
+          }
+          hostToken = env.hostToken;
+
+          conn = new MqttRelayConnection(
+            clientId,
+            mqtt,
+            hostTopic,
+            clientId,
+            hostToken,
+            () => {
+              if (heartbeatTimer !== null) {
+                window.clearInterval(heartbeatTimer);
+                heartbeatTimer = null;
+              }
+              mqtt.destroy();
+            },
+          );
+
+          heartbeatTimer = window.setInterval(() => {
+            if (!conn || !conn.isOpen()) {
+              return;
+            }
+            if (Date.now() - conn.getLastActivityAt() > RELAY_STALE_TIMEOUT_MS) {
+              conn.deliverRemoteClose();
+              return;
+            }
+            conn.sendHeartbeat();
+          }, RELAY_HEARTBEAT_INTERVAL_MS);
+
+          resolve(conn);
+          return;
+        }
+
+        if (conn && hostToken && env.kind === 'RELAY_DATA' && env.to === clientId) {
+          conn.deliverIncoming(env.payload);
+          return;
+        }
+
+        if (
+          conn &&
+          hostToken &&
+          env.kind === 'RELAY_HEARTBEAT' &&
+          env.to === clientId
+        ) {
+          conn.markActivity();
+          return;
+        }
+
+        if (
+          conn &&
+          hostToken &&
+          env.kind === 'RELAY_CLOSE' &&
+          env.to === clientId
+        ) {
+          conn.deliverRemoteClose();
+        }
+      },
+    });
+
+    mqtt.subscribe(clientTopic);
+  });
+
+  return { promise, cancel: cancelFn };
 }

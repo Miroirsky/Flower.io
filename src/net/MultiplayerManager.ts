@@ -49,10 +49,16 @@ import {
 
 const PLAYER_NAME_STORAGE_KEY = 'flowerio_player_name_v1';
 const HOST_CONFIG_STORAGE_KEY = 'flowerio_host_config_v1';
-const SNAPSHOT_INTERVAL_SEC = 1 / 22;
-const CLIENT_INPUT_INTERVAL_SEC = 1 / 30;
+const SNAPSHOT_INTERVAL_SEC = 1 / 20;
+const RELAY_SNAPSHOT_INTERVAL_SEC = 1 / 16;
+const CLIENT_INPUT_INTERVAL_SEC = 1 / 25;
+const RELAY_INPUT_INTERVAL_SEC = 1 / 20;
 const INVITE_TTL_MS = 35000;
 const TRANSFER_TOKEN_TTL_MS = 25000;
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
 
 export type MultiplayerMode = 'solo' | 'host' | 'client' | 'connecting';
 
@@ -996,9 +1002,13 @@ export class MultiplayerManager {
       hostHooks,
     );
 
-    // 7. Broadcast state snapshots to connected clients (~22 Hz)
+    // 7. Broadcast state snapshots to connected clients (20 Hz P2P/local, 16 Hz relay)
     this.hostSnapshotTimer += deltaTime;
-    if (this.hostSnapshotTimer >= SNAPSHOT_INTERVAL_SEC) {
+    const hasRelayClient = this.hasAnyRelayClient();
+    const interval = hasRelayClient
+      ? RELAY_SNAPSHOT_INTERVAL_SEC
+      : SNAPSHOT_INTERVAL_SEC;
+    if (this.hostSnapshotTimer >= interval) {
       this.hostSnapshotTimer = 0;
       this.broadcastHostSnapshots();
     }
@@ -1019,18 +1029,25 @@ export class MultiplayerManager {
     const camX = this.deps.localPlayer.position.x;
     const camY = this.deps.localPlayer.position.y;
 
-    // 1. Send local input to Host (~30 Hz)
+    // 1. Send local input to Host (~25 Hz P2P/local, ~20 Hz relay)
     this.clientInputTimer += deltaTime;
-    if (
-      this.clientConn?.isOpen() &&
-      this.clientInputTimer >= CLIENT_INPUT_INTERVAL_SEC
-    ) {
+    const inputInterval =
+      this.clientConn?.kind === 'relay'
+        ? RELAY_INPUT_INTERVAL_SEC
+        : CLIENT_INPUT_INTERVAL_SEC;
+    if (this.clientConn?.isOpen() && this.clientInputTimer >= inputInterval) {
       this.clientInputTimer = 0;
       this.clientInputSeq += 1;
       this.clientConn.send({
         type: 'INPUT',
         input: {
           ...input,
+          cursorOffsetX: r2(input.cursorOffsetX),
+          cursorOffsetY: r2(input.cursorOffsetY),
+          keyboardDirX: r2(input.keyboardDirX),
+          keyboardDirY: r2(input.keyboardDirY),
+          viewportHalfW: r2(input.viewportHalfW),
+          viewportHalfH: r2(input.viewportHalfH),
           seq: this.clientInputSeq,
         },
       });
@@ -1447,6 +1464,15 @@ export class MultiplayerManager {
     }
   }
 
+  private hasAnyRelayClient(): boolean {
+    for (const c of this.hostClients.values()) {
+      if (c.conn.kind === 'relay') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private broadcastHostSnapshots(): void {
     if (this.hostClients.size === 0) {
       return;
@@ -1461,16 +1487,29 @@ export class MultiplayerManager {
         continue;
       }
       const partyId = this.getHostPlayerPartyId(client.id);
-      const enemies = this.deps.enemySystem.getEnemiesNearViewport(
-        client.player.position.x,
-        client.player.position.y,
-        client.viewportHalfW,
-        client.viewportHalfH,
-      );
-      const loot = this.deps.enemySystem.getVisibleLootForPlayer(
-        client.id,
-        partyId,
-      );
+      const enemies = this.deps.enemySystem
+        .getEnemiesNearViewport(
+          client.player.position.x,
+          client.player.position.y,
+          client.viewportHalfW,
+          client.viewportHalfH,
+        )
+        .map((e) => ({
+          ...e,
+          x: r2(e.x),
+          y: r2(e.y),
+          facingAngle: r2(e.facingAngle),
+          hp: r2(e.hp),
+          hitFlash: r2(e.hitFlash),
+        }));
+      const loot = this.deps.enemySystem
+        .getVisibleLootForPlayer(client.id, partyId)
+        .map((l) => ({
+          ...l,
+          x: r2(l.x),
+          y: r2(l.y),
+          age: r2(l.age),
+        }));
 
       client.conn.send({
         type: 'SNAPSHOT',
@@ -1486,25 +1525,37 @@ export class MultiplayerManager {
   }
 
   private buildAllNetPlayerStates(): NetPlayerState[] {
+    const compactPetals = (
+      petals: ReturnType<PetalSystem['getPetalNetStates']>,
+    ) =>
+      petals.map((p) => ({
+        ...p,
+        cooldownRemaining: r2(p.cooldownRemaining),
+        spawnProgress: r2(p.spawnProgress),
+        worldX: r2(p.worldX),
+        worldY: r2(p.worldY),
+        facingAngle: r2(p.facingAngle),
+      }));
+
     const out: NetPlayerState[] = [
       {
         id: this.localPlayerId,
         name: this.playerName,
-        x: this.deps.localPlayer.position.x,
-        y: this.deps.localPlayer.position.y,
-        vx: this.deps.localPlayer.velocity.x,
-        vy: this.deps.localPlayer.velocity.y,
-        lookX: this.deps.localPlayer.getLookOffset().x,
-        lookY: this.deps.localPlayer.getLookOffset().y,
-        hp: this.deps.localPlayer.getHp(),
+        x: r2(this.deps.localPlayer.position.x),
+        y: r2(this.deps.localPlayer.position.y),
+        vx: r2(this.deps.localPlayer.velocity.x),
+        vy: r2(this.deps.localPlayer.velocity.y),
+        lookX: r2(this.deps.localPlayer.getLookOffset().x),
+        lookY: r2(this.deps.localPlayer.getLookOffset().y),
+        hp: r2(this.deps.localPlayer.getHp()),
         maxHp: this.deps.localPlayer.maxHp,
         alive: this.deps.localPlayer.isAlive(),
         defeatedVisual: this.deps.localPlayer.isDefeatedVisual(),
-        hitFlash: this.deps.localPlayer.getHitFlashTimer(),
+        hitFlash: r2(this.deps.localPlayer.getHitFlashTimer()),
         partyId: this.getHostPlayerPartyId(this.localPlayerId),
         isHost: true,
-        orbitAngle: this.deps.localPetalSystem.getOrbitAngle(),
-        petals: this.deps.localPetalSystem.getPetalNetStates(),
+        orbitAngle: r2(this.deps.localPetalSystem.getOrbitAngle()),
+        petals: compactPetals(this.deps.localPetalSystem.getPetalNetStates()),
       },
     ];
 
@@ -1512,21 +1563,21 @@ export class MultiplayerManager {
       out.push({
         id: c.id,
         name: c.name,
-        x: c.player.position.x,
-        y: c.player.position.y,
-        vx: c.player.velocity.x,
-        vy: c.player.velocity.y,
-        lookX: c.player.getLookOffset().x,
-        lookY: c.player.getLookOffset().y,
-        hp: c.player.getHp(),
+        x: r2(c.player.position.x),
+        y: r2(c.player.position.y),
+        vx: r2(c.player.velocity.x),
+        vy: r2(c.player.velocity.y),
+        lookX: r2(c.player.getLookOffset().x),
+        lookY: r2(c.player.getLookOffset().y),
+        hp: r2(c.player.getHp()),
         maxHp: c.player.maxHp,
         alive: c.player.isAlive(),
         defeatedVisual: c.player.isDefeatedVisual(),
-        hitFlash: c.player.getHitFlashTimer(),
+        hitFlash: r2(c.player.getHitFlashTimer()),
         partyId: this.getHostPlayerPartyId(c.id),
         isHost: false,
-        orbitAngle: c.petalSystem.getOrbitAngle(),
-        petals: c.petalSystem.getPetalNetStates(),
+        orbitAngle: r2(c.petalSystem.getOrbitAngle()),
+        petals: compactPetals(c.petalSystem.getPetalNetStates()),
       });
     }
 
