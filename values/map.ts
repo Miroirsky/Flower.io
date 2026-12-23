@@ -7,10 +7,10 @@ export const MAP_GRID_SIZE = 64;
 export const MAP_TILE_SIZE = 10;
 
 export const MAP_ENEMY_SPAWN_WEIGHTS = {
-  baby_ant: 10,
-  worker_ant: 3,
-  custom_ant: 1,
-  caterpillar: 2,
+  baby_ant: 40,
+  worker_ant: 12,
+  custom_ant: 5,
+  caterpillar: 1,
   caterpillar_segment: 0,
 } as const;
 
