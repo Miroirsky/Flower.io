@@ -14,6 +14,16 @@ const DAISY_MAX_RANGE_FROM_PLAYER = 8;
 const DAISY_CHASE_SPEED = 12.0;
 /** Exponential smoothing rate when returning to the normal orbit slot. */
 const DAISY_RETURN_SMOOTHING = 6.0;
+/** Exponential smoothing rate when turning Daisy toward a target or back to orbit. */
+const DAISY_ROTATION_SMOOTHING = 18.0;
+
+function normalizeAngleRad(angle: number): number {
+  let a = (angle + Math.PI) % (Math.PI * 2);
+  if (a < 0) {
+    a += Math.PI * 2;
+  }
+  return a - Math.PI;
+}
 
 function isDaisyPetal(petal: Petal): boolean {
   const id = petal.definition.id.toLowerCase();
@@ -33,6 +43,7 @@ export class PetalSystem {
 
   private readonly inventory: InventoryManager;
   private readonly slots: (Petal | null)[];
+  private readonly daisyFacingAngles = new WeakMap<Petal, number>();
   private readonly unsubscribeInventory: () => void;
   private orbitAngle = 0;
 
@@ -87,20 +98,41 @@ export class PetalSystem {
 
       let worldX = orbitX;
       let worldY = orbitY;
+      let facingAngle = angle;
 
-      if (isDaisyPetal(petal) && petal.isAlive()) {
-        const offset = this.updateDaisyTargeting(
-          petal,
-          player.position.x,
-          player.position.y,
-          orbitX,
-          orbitY,
-          spawnProgress,
-          enemies,
-          deltaTime,
-        );
-        worldX += offset.x;
-        worldY += offset.y;
+      if (isDaisyPetal(petal)) {
+        if (petal.isAlive()) {
+          const targeting = this.updateDaisyTargeting(
+            petal,
+            player.position.x,
+            player.position.y,
+            orbitX,
+            orbitY,
+            spawnProgress,
+            enemies,
+            deltaTime,
+          );
+          worldX += targeting.offsetX;
+          worldY += targeting.offsetY;
+
+          const desiredAngle = targeting.targetAngle ?? angle;
+          const prevAngle = this.daisyFacingAngles.get(petal);
+          if (prevAngle === undefined) {
+            facingAngle = desiredAngle;
+          } else {
+            const diff = normalizeAngleRad(desiredAngle - prevAngle);
+            if (Math.abs(diff) < 1e-4) {
+              facingAngle = desiredAngle;
+            } else {
+              const turnAlpha =
+                1 - Math.exp(-DAISY_ROTATION_SMOOTHING * Math.max(deltaTime, 0));
+              facingAngle = prevAngle + diff * turnAlpha;
+            }
+          }
+          this.daisyFacingAngles.set(petal, facingAngle);
+        } else {
+          this.daisyFacingAngles.delete(petal);
+        }
       }
 
       petal.setWorldPosition(worldX, worldY);
@@ -110,7 +142,7 @@ export class PetalSystem {
         centerX,
         centerY,
         pixelsPerWorldUnit,
-        angle,
+        facingAngle,
       );
     }
   }
@@ -178,7 +210,7 @@ export class PetalSystem {
     spawnProgress: number,
     enemies: readonly Enemy[],
     deltaTime: number,
-  ): { x: number; y: number } {
+  ): { offsetX: number; offsetY: number; targetAngle: number | null } {
     const prevOffset = petal.getTargetOffset();
     const currentX = orbitX + prevOffset.x;
     const currentY = orbitY + prevOffset.y;
@@ -212,6 +244,7 @@ export class PetalSystem {
 
     let nextOffsetX: number;
     let nextOffsetY: number;
+    let targetAngle: number | null = null;
 
     if (closestEnemy) {
       const dx = closestEnemy.position.x - currentX;
@@ -225,6 +258,7 @@ export class PetalSystem {
       if (dist > 1e-4) {
         nextWorldX += (dx / dist) * step;
         nextWorldY += (dy / dist) * step;
+        targetAngle = Math.atan2(dy, dx);
       }
 
       // Keep Daisy tethered within max range of the player
@@ -251,7 +285,7 @@ export class PetalSystem {
     }
 
     petal.setTargetOffset(nextOffsetX, nextOffsetY);
-    return { x: nextOffsetX, y: nextOffsetY };
+    return { offsetX: nextOffsetX, offsetY: nextOffsetY, targetAngle };
   }
 
   private syncSlotsFromInventory(): void {
