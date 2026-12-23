@@ -76,6 +76,13 @@ export class EnemySystem {
   private readonly clientLootById = new Map<number, LootDrop>();
   private readonly reusableSeenEnemyIds = new Set<number>();
   private readonly reusableSeenLootIds = new Set<number>();
+  /** Persistent pooled spatial hash grid for O(visible) viewport, combat & Daisy queries. */
+  private readonly spatialGrid = new Map<number, Enemy[]>();
+  private readonly spatialBucketPool: Enemy[][] = [];
+  private spatialInvCellSize = 0.25;
+  private spatialMaxEnemyRadius = 1.5;
+  private readonly reusableQueryResult: Enemy[] = [];
+  private simFrameCounter = 0;
   private activeHooks: MultiplayerEnemyHooks | null = null;
   private nextEnemyId = 1;
   private nextLootId = 1;
@@ -152,6 +159,34 @@ export class EnemySystem {
     }
 
     // 2. Update all active enemies in forward order (so chain heads move before their trailing segments)
+    //    Use Host Far-Enemy LOD: enemies far outside every player's viewport step at 1/4 rate (4x dt)
+    this.simFrameCounter = (this.simFrameCounter + 1) >>> 0;
+    const lodPhase = this.simFrameCounter & 3;
+    const activeZones: { minX: number; maxX: number; minY: number; maxY: number }[] = [];
+    for (let p = 0; p < participants.length; p++) {
+      const part = participants[p];
+      const padX = part.halfViewW + 22;
+      const padY = part.halfViewH + 22;
+      activeZones.push({
+        minX: part.player.position.x - padX,
+        maxX: part.player.position.x + padX,
+        minY: part.player.position.y - padY,
+        maxY: part.player.position.y + padY,
+      });
+    }
+
+    const isEnemyNearAnyPlayer = (enemy: Enemy): boolean => {
+      const ex = enemy.position.x;
+      const ey = enemy.position.y;
+      for (let z = 0; z < activeZones.length; z++) {
+        const zone = activeZones[z];
+        if (ex >= zone.minX && ex <= zone.maxX && ey >= zone.minY && ey <= zone.maxY) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const cascadeDead: Enemy[] = [];
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
@@ -169,7 +204,17 @@ export class EnemySystem {
         }
       }
 
-      enemy.update(deltaTime);
+      const nearPlayer = isEnemyNearAnyPlayer(enemy);
+      let stepDt = deltaTime;
+      if (!nearPlayer && enemy.pendingChainDeathTimer === null) {
+        const bucketKey = enemy.chainId ?? enemy.id;
+        if ((bucketKey & 3) !== lodPhase) {
+          continue;
+        }
+        stepDt = Math.min(deltaTime * 4, 0.16);
+      }
+
+      enemy.update(stepDt);
       if (resolveCircleMapCollision(enemy.position, enemy.radius) && !enemy.isChainSegment) {
         enemy.bounceHeading();
       }
@@ -368,9 +413,13 @@ export class EnemySystem {
     viewportHeight: number,
     pixelsPerWorldUnit: number,
     deltaTime: number,
+    snapshotServerTimeMs?: number,
+    renderServerTimeMs?: number,
   ): void {
     const centerX = viewportWidth * 0.5;
     const centerY = viewportHeight * 0.5;
+    const useTimeline =
+      snapshotServerTimeMs !== undefined && renderServerTimeMs !== undefined;
 
     // 1. Enemies
     const seenEnemyIds = this.reusableSeenEnemyIds;
@@ -392,15 +441,30 @@ export class EnemySystem {
         this.clientEnemiesById.set(state.id, enemy);
         this.enemyLayer.addChild(enemy.view);
       }
-      enemy.applyNetworkState(
-        state.x,
-        state.y,
-        state.facingAngle,
-        state.hp,
-        state.radius,
-        state.hitFlash,
-        deltaTime,
-      );
+      if (useTimeline) {
+        enemy.pushNetworkSample(
+          snapshotServerTimeMs,
+          state.x,
+          state.y,
+          state.vx ?? 0,
+          state.vy ?? 0,
+          state.facingAngle,
+          state.hp,
+          state.radius,
+          state.hitFlash,
+        );
+        enemy.stepNetworkInterpolation(renderServerTimeMs, deltaTime);
+      } else {
+        enemy.applyNetworkState(
+          state.x,
+          state.y,
+          state.facingAngle,
+          state.hp,
+          state.radius,
+          state.hitFlash,
+          deltaTime,
+        );
+      }
       enemy.syncVisuals(cameraX, cameraY, centerX, centerY, pixelsPerWorldUnit);
     }
 
@@ -501,7 +565,71 @@ export class EnemySystem {
     return out;
   }
 
-  /** Returns serialized enemies within a generous interest box around a client's viewport. */
+  /**
+   * Fast O(visible) spatial hash query returning all alive enemies whose bounding circle
+   * overlaps the given axis-aligned box. Falls back cleanly if the spatial grid is empty.
+   */
+  public queryEnemiesInAABB(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    out: Enemy[] = this.reusableQueryResult,
+  ): Enemy[] {
+    out.length = 0;
+    if (this.enemies.length === 0) {
+      return out;
+    }
+    if (this.spatialGrid.size === 0) {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.isAlive()) continue;
+        if (
+          e.position.x + e.radius >= minX &&
+          e.position.x - e.radius <= maxX &&
+          e.position.y + e.radius >= minY &&
+          e.position.y - e.radius <= maxY
+        ) {
+          out.push(e);
+        }
+      }
+      return out;
+    }
+
+    const pad = this.spatialMaxEnemyRadius;
+    const inv = this.spatialInvCellSize;
+    const minCx = Math.floor((minX - pad) * inv);
+    const maxCx = Math.floor((maxX + pad) * inv);
+    const minCy = Math.floor((minY - pad) * inv);
+    const maxCy = Math.floor((maxY + pad) * inv);
+
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+        const bucket = this.spatialGrid.get(key);
+        if (!bucket) {
+          continue;
+        }
+        for (let i = 0; i < bucket.length; i++) {
+          const e = bucket[i];
+          if (!e.isAlive()) {
+            continue;
+          }
+          if (
+            e.position.x + e.radius >= minX &&
+            e.position.x - e.radius <= maxX &&
+            e.position.y + e.radius >= minY &&
+            e.position.y - e.radius <= maxY
+          ) {
+            out.push(e);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Returns serialized enemies within a generous interest box around a client's viewport using the spatial grid. */
   public getEnemiesNearViewport(
     centerX: number,
     centerY: number,
@@ -511,23 +639,22 @@ export class EnemySystem {
     const margin = 14;
     const maxDx = halfViewW + margin;
     const maxDy = halfViewH + margin;
-    const out: NetEnemyState[] = [];
-    for (let i = 0; i < this.enemies.length; i++) {
-      const enemy = this.enemies[i];
-      if (!enemy.isAlive()) {
-        continue;
-      }
-      if (
-        Math.abs(enemy.position.x - centerX) > maxDx + enemy.radius ||
-        Math.abs(enemy.position.y - centerY) > maxDy + enemy.radius
-      ) {
-        continue;
-      }
-      out.push({
+    const nearby = this.queryEnemiesInAABB(
+      centerX - maxDx,
+      centerY - maxDy,
+      centerX + maxDx,
+      centerY + maxDy,
+    );
+    const out: NetEnemyState[] = new Array(nearby.length);
+    for (let i = 0; i < nearby.length; i++) {
+      const enemy = nearby[i];
+      out[i] = {
         id: enemy.id,
         typeId: enemy.getTypeId(),
         x: enemy.position.x,
         y: enemy.position.y,
+        vx: enemy.velocity.x,
+        vy: enemy.velocity.y,
         facingAngle: enemy.getFacingAngle(),
         hp: enemy.getHp(),
         maxHp: enemy.definition.maxHp,
@@ -535,7 +662,7 @@ export class EnemySystem {
         isChainSegment: enemy.isChainSegment,
         chainId: enemy.chainId,
         hitFlash: enemy.getHitFlashTimer(),
-      });
+      };
     }
     return out;
   }
@@ -564,8 +691,37 @@ export class EnemySystem {
     return false;
   }
 
+  private rebuildSpatialGrid(cellSize: number, maxEnemyRadius: number): void {
+    // Return buckets to pool to avoid per-frame GC allocations
+    for (const bucket of this.spatialGrid.values()) {
+      bucket.length = 0;
+      this.spatialBucketPool.push(bucket);
+    }
+    this.spatialGrid.clear();
+    this.spatialInvCellSize = 1 / cellSize;
+    this.spatialMaxEnemyRadius = maxEnemyRadius;
+
+    const inv = this.spatialInvCellSize;
+    const count = this.enemies.length;
+    for (let i = 0; i < count; i++) {
+      const enemy = this.enemies[i];
+      if (!enemy.isAlive()) {
+        continue;
+      }
+      const cx = Math.floor(enemy.position.x * inv);
+      const cy = Math.floor(enemy.position.y * inv);
+      const key = ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+      let bucket = this.spatialGrid.get(key);
+      if (!bucket) {
+        bucket = this.spatialBucketPool.pop() ?? [];
+        this.spatialGrid.set(key, bucket);
+      }
+      bucket.push(enemy);
+    }
+  }
+
   /**
-   * Resolves circle-circle collisions between all enemies (using a spatial hash grid)
+   * Resolves circle-circle collisions between all enemies (using a pooled spatial hash grid)
    * and between enemies and the player, while keeping everyone out of solid map rocks.
    */
   private resolveEntityCollisions(
@@ -573,10 +729,12 @@ export class EnemySystem {
   ): void {
     const count = this.enemies.length;
     if (count === 0) {
+      this.rebuildSpatialGrid(4, 1);
       return;
     }
 
     let maxRadius = 0.5;
+    let maxEnemyRadius = 0.5;
     for (let p = 0; p < participants.length; p++) {
       if (participants[p].player.radius > maxRadius) {
         maxRadius = participants[p].player.radius;
@@ -584,6 +742,9 @@ export class EnemySystem {
     }
     for (let i = 0; i < count; i++) {
       const r = this.enemies[i].radius;
+      if (r > maxEnemyRadius) {
+        maxEnemyRadius = r;
+      }
       if (r > maxRadius) {
         maxRadius = r;
       }
@@ -634,9 +795,24 @@ export class EnemySystem {
       resolveCircleMapCollision(b.position, b.radius);
     };
 
-    const grid = new Map<number, Enemy[]>();
+    const grid = this.spatialGrid;
     const cellKey = (cx: number, cy: number): number =>
       ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+    const lodPhase = this.simFrameCounter & 3;
+
+    // Precompute active player collision zones so far dormant enemies skip redundant pass-2 checks
+    const activeZones: { minX: number; maxX: number; minY: number; maxY: number }[] = [];
+    for (let p = 0; p < participants.length; p++) {
+      const part = participants[p];
+      const padX = part.halfViewW + 22;
+      const padY = part.halfViewH + 22;
+      activeZones.push({
+        minX: part.player.position.x - padX,
+        maxX: part.player.position.x + padX,
+        minY: part.player.position.y - padY,
+        maxY: part.player.position.y + padY,
+      });
+    }
 
     for (let pass = 0; pass < 2; pass++) {
       const passCount = this.enemies.length;
@@ -644,23 +820,8 @@ export class EnemySystem {
         break;
       }
 
-      // Build spatial hash for enemy-enemy collisions
-      grid.clear();
-      for (let i = 0; i < passCount; i++) {
-        const enemy = this.enemies[i];
-        if (!enemy.isAlive()) {
-          continue;
-        }
-        const cx = Math.floor(enemy.position.x * invCellSize);
-        const cy = Math.floor(enemy.position.y * invCellSize);
-        const key = cellKey(cx, cy);
-        let bucket = grid.get(key);
-        if (!bucket) {
-          bucket = [];
-          grid.set(key, bucket);
-        }
-        bucket.push(enemy);
-      }
+      // Build pooled spatial hash for enemy-enemy and subsequent viewport/combat queries
+      this.rebuildSpatialGrid(cellSize, maxEnemyRadius);
 
       // 1. Enemy vs Enemy
       for (let i = 0; i < passCount; i++) {
@@ -668,8 +829,23 @@ export class EnemySystem {
         if (!enemy.isAlive()) {
           continue;
         }
-        const cx = Math.floor(enemy.position.x * invCellSize);
-        const cy = Math.floor(enemy.position.y * invCellSize);
+        // Skip far dormant enemy collisions on off-LOD ticks / 2nd pass
+        let nearPlayer = false;
+        const ex = enemy.position.x;
+        const ey = enemy.position.y;
+        for (let z = 0; z < activeZones.length; z++) {
+          const zn = activeZones[z];
+          if (ex >= zn.minX && ex <= zn.maxX && ey >= zn.minY && ey <= zn.maxY) {
+            nearPlayer = true;
+            break;
+          }
+        }
+        if (!nearPlayer && (pass > 0 || ((enemy.chainId ?? enemy.id) & 3) !== lodPhase)) {
+          continue;
+        }
+
+        const cx = Math.floor(ex * invCellSize);
+        const cy = Math.floor(ey * invCellSize);
 
         for (let oy = -1; oy <= 1; oy++) {
           for (let ox = -1; ox <= 1; ox++) {
@@ -1022,6 +1198,8 @@ export class EnemySystem {
     }
     this.enemies.length = 0;
     this.tileEnemies.fill(null);
+    this.spatialGrid.clear();
+    this.spatialBucketPool.length = 0;
 
     for (const drop of this.lootDrops) {
       drop.destroy();

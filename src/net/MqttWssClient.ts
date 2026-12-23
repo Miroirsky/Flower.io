@@ -85,10 +85,29 @@ function buildMqttPublishPacket(topic: string, payloadStr: string): Uint8Array {
   return concatBytes([new Uint8Array([0x30]), remLen, body]);
 }
 
+function buildMqttPublishBinaryPacket(
+  topic: string,
+  payloadBytes: Uint8Array,
+): Uint8Array {
+  const topicBytes = encodeMqttString(topic);
+  const bodyLen = topicBytes.length + payloadBytes.length;
+  const remLen = encodeMqttRemainingLength(bodyLen);
+  const out = new Uint8Array(1 + remLen.length + bodyLen);
+  out[0] = 0x30;
+  for (let i = 0; i < remLen.length; i++) {
+    out[1 + i] = remLen[i];
+  }
+  const topicOffset = 1 + remLen.length;
+  out.set(topicBytes, topicOffset);
+  out.set(payloadBytes, topicOffset + topicBytes.length);
+  return out;
+}
+
 export interface MqttWssClientOptions {
   readonly brokers?: readonly string[];
   readonly autoReconnect?: boolean;
   readonly onMessage: (topic: string, payload: string) => void;
+  readonly onBinaryMessage?: (topic: string, payload: Uint8Array) => void;
   readonly onReady?: (brokerUrl: string) => void;
   readonly onDisconnect?: () => void;
   readonly onSubAck?: (packetId: number) => void;
@@ -102,6 +121,7 @@ export class MqttWssClient {
   private readonly brokers: readonly string[];
   private readonly autoReconnect: boolean;
   private readonly onMessage: (topic: string, payload: string) => void;
+  private readonly onBinaryMessage?: (topic: string, payload: Uint8Array) => void;
   private readonly onReady?: (brokerUrl: string) => void;
   private readonly onDisconnect?: () => void;
   private readonly onSubAck?: (packetId: number) => void;
@@ -124,6 +144,7 @@ export class MqttWssClient {
         : DEFAULT_MQTT_WSS_BROKERS;
     this.autoReconnect = options.autoReconnect ?? true;
     this.onMessage = options.onMessage;
+    this.onBinaryMessage = options.onBinaryMessage;
     this.onReady = options.onReady;
     this.onDisconnect = options.onDisconnect;
     this.onSubAck = options.onSubAck;
@@ -141,6 +162,10 @@ export class MqttWssClient {
 
   public getBrokerUrl(): string {
     return this.currentBrokerUrl;
+  }
+
+  public getBufferedAmount(): number {
+    return this.ws ? this.ws.bufferedAmount : 0;
   }
 
   public subscribe(topicFilter: string): number {
@@ -163,6 +188,18 @@ export class MqttWssClient {
     }
     try {
       this.ws.send(buildMqttPublishPacket(topic, payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public publishBinary(topic: string, payload: Uint8Array): boolean {
+    if (!this.isConnected() || !this.ws) {
+      return false;
+    }
+    try {
+      this.ws.send(buildMqttPublishBinaryPacket(topic, payload));
       return true;
     } catch {
       return false;
@@ -352,8 +389,17 @@ export class MqttWssClient {
         if (payloadOffset > body.length) {
           continue;
         }
-        const payload = decodeUtf8(body.subarray(payloadOffset));
-        this.onMessage(topic, payload);
+        const rawPayload = body.subarray(payloadOffset);
+        if (
+          this.onBinaryMessage &&
+          rawPayload.length > 0 &&
+          rawPayload[0] === 0xfd
+        ) {
+          this.onBinaryMessage(topic, rawPayload);
+        } else {
+          const payload = decodeUtf8(rawPayload);
+          this.onMessage(topic, payload);
+        }
       }
     }
   }

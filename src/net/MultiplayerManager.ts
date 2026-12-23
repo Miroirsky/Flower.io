@@ -17,6 +17,31 @@ import { PetalSystem } from '../systems/PetalSystem';
 import type { MapPlayerMarker } from '../ui/MapUI';
 import { clamp } from '../utils/math';
 import {
+  BIN_PKT_INPUT,
+  BIN_PKT_PING,
+  BIN_PKT_PONG,
+  BIN_PKT_RELAY_FWD,
+  BIN_PKT_SNAPSHOT,
+  ClientBinarySnapshotDecoder,
+  decodeBinaryInputBundle,
+  decodeBinaryPing,
+  decodeBinaryPong,
+  decodeBinaryRelayForward,
+  encodeBinaryInputBundle,
+  encodeBinaryPing,
+  encodeBinaryPong,
+  encodeBinaryRelayForward,
+  encodeBinarySnapshot,
+  HostClientDeltaHistory,
+} from './binaryCodec';
+import { NetworkClockSync } from './InterpolationBuffer';
+import {
+  HostMeshTopologyPlanner,
+  PeerMeshManager,
+  type HostClientLinkNode,
+  type HostMeshRoutingPlan,
+} from './PeerMesh';
+import {
   generateRandomJoinCode,
   MAX_PLAYER_LIMIT,
   MIN_PLAYER_LIMIT,
@@ -28,10 +53,12 @@ import {
   type EquippedPetalSpec,
   type HostServerConfig,
   type HostToClientMessage,
+  type MeshPeerInfo,
   type NetEnemyState,
   type NetLootState,
   type NetMessage,
   type NetPlayerState,
+  type NetworkTelemetry,
   type PartyFollowTransferPayload,
   type PartyInfo,
   type PartyInviteInfo,
@@ -41,6 +68,12 @@ import {
   type WireSnapshotMeta,
 } from './protocol';
 import { RemotePlayerVisual } from './RemotePlayerVisual';
+import {
+  getEffectiveBufferedAmount,
+  RtcFastChannelOverlay,
+  sendBinaryPreferred,
+  sendControlPreferred,
+} from './RtcUpgrade';
 import { ServerDirectory } from './ServerDirectory';
 import {
   connectToServerTransport,
@@ -52,20 +85,25 @@ import {
   decodeWireInput,
   decodeWireSnapshot,
   encodeWireInput,
-  encodeWireSnapshot,
   type PlayerMetaCache,
 } from './wireCodec';
 
 const PLAYER_NAME_STORAGE_KEY = 'flowerio_player_name_v1';
 const HOST_CONFIG_STORAGE_KEY = 'flowerio_host_config_v1';
-const SNAPSHOT_INTERVAL_SEC = 1 / 20;
-const RELAY_SNAPSHOT_INTERVAL_SEC = 1 / 16;
-const CLIENT_INPUT_INTERVAL_SEC = 1 / 25;
+const FAST_SNAPSHOT_INTERVAL_SEC = 1 / 30;
+const PEERJS_SNAPSHOT_INTERVAL_SEC = 1 / 25;
+const RELAY_SNAPSHOT_INTERVAL_SEC = 1 / 20;
+const CLIENT_INPUT_INTERVAL_SEC = 1 / 30;
 const RELAY_INPUT_INTERVAL_SEC = 1 / 20;
-const IDLE_INPUT_KEEPALIVE_SEC = 0.25;
-const PING_INTERVAL_SEC = 2.5;
+const CLIENT_URGENT_INPUT_MIN_SEC = 1 / 60;
+const MESH_POSE_INTERVAL_SEC = 1 / 30;
+const IDLE_INPUT_KEEPALIVE_SEC = 0.22;
+const PING_INTERVAL_SEC = 2.0;
+const TOPOLOGY_RECOMPUTE_INTERVAL_SEC = 1.5;
 const UI_HUD_REFRESH_INTERVAL_SEC = 0.25;
-const MAX_PREDICTION_HISTORY = 32;
+const MAX_PREDICTION_HISTORY = 64;
+const MAX_BUFFERED_P2P_BYTES = 16384;
+const MAX_BUFFERED_RELAY_BYTES = 24576;
 const INVITE_TTL_MS = 35000;
 const TRANSFER_TOKEN_TTL_MS = 25000;
 
@@ -104,12 +142,15 @@ export interface MultiplayerUISnapshot {
   readonly lastError: string | null;
   readonly pingMs: number | null;
   readonly connectionKind: NetConnection['kind'] | null;
+  readonly telemetry: NetworkTelemetry;
 }
 
 interface HostClientRecord {
   readonly id: string;
   name: string;
   readonly conn: NetConnection;
+  rtcOverlay: RtcFastChannelOverlay | null;
+  readonly deltaHistory: HostClientDeltaHistory;
   readonly player: Player;
   readonly petalSystem: PetalSystem;
   equipped: (EquippedPetalSpec | null)[];
@@ -117,11 +158,19 @@ interface HostClientRecord {
   viewportHalfW: number;
   viewportHalfH: number;
   lastInputSeq: number;
+  lastAckedSnapshotTick: number;
+  lastSentSnapshotTick: number;
   lastSentMetaVersion: number;
+  snapshotAccumSec: number;
+  estimatedRttMs: number;
+  bridgedViaHelperId: string | null;
+  helperForIds: string[];
 }
 
 interface PredictionHistoryEntry {
   readonly seq: number;
+  readonly input: ClientInputState;
+  readonly dt: number;
   x: number;
   y: number;
 }
@@ -231,12 +280,23 @@ export class MultiplayerManager {
   private hostPartySeq = 1;
   private hostMetaVersion = 1;
   private hostSnapshotTick = 0;
-  private hostSnapshotTimer = 0;
+  private hostTopologyTimer = 0;
   private hostHudRefreshTimer = 0;
+  private readonly hostTopologyPlanner = new HostMeshTopologyPlanner();
+  private hostRoutingPlan: HostMeshRoutingPlan = {
+    bridgeHelperByClient: new Map(),
+    clusterGroups: [],
+    helperTargetsByHelper: new Map(),
+  };
   private readonly reusableParticipants: SimulationPlayerParticipant[] = [];
+  private readonly hostDaisyQueryScratch: import('../entities/Enemy').Enemy[] = [];
 
   // --- Client-mode state ---
   private clientConn: NetConnection | null = null;
+  private clientRtcOverlay: RtcFastChannelOverlay | null = null;
+  private readonly clientBinaryDecoder = new ClientBinarySnapshotDecoder();
+  private readonly clientClockSync = new NetworkClockSync();
+  private readonly peerMesh: PeerMeshManager;
   private clientServerInfo: ServerInfoSnapshot | null = null;
   private clientPlayers = new Map<string, NetPlayerState>();
   private readonly clientPlayerMeta: PlayerMetaCache = new Map();
@@ -244,16 +304,25 @@ export class MultiplayerManager {
   private clientParties: PartyInfo[] = [];
   private clientEnemies: NetEnemyState[] = [];
   private clientLoot: NetLootState[] = [];
+  private clientLastSnapshotTick = 0;
+  private clientLastSnapshotServerMs = 0;
   private clientInputSeq = 0;
   private clientInputTimer = 0;
+  private clientUrgentInputCooldown = 0;
+  private clientMeshPoseTimer = 0;
   private clientIdleSinceLastInputSec = 0;
   private lastSentInputTuple: WireInputTuple | null = null;
+  private readonly recentClientInputs: ClientInputState[] = [];
   private readonly clientPredHistory: PredictionHistoryEntry[] = [];
+  private pendingReconcileX = 0;
+  private pendingReconcileY = 0;
   private clientPingTimer = 0;
   private clientPingMs: number | null = null;
   private clientHudRefreshTimer = 0;
   private clientConnectEpoch = 0;
   private hasReceivedFirstSnapshot = false;
+  private clientBridgedViaPeerId: string | null = null;
+  private clientHelperForIds: string[] = [];
 
   // --- Shared local UI state (Host or Client) ---
   private incomingInvites: PartyInviteInfo[] = [];
@@ -267,6 +336,51 @@ export class MultiplayerManager {
     this.playerName = loadSavedPlayerName();
     this.hostConfig = loadSavedHostConfig();
     this.directory = new ServerDirectory();
+    this.peerMesh = new PeerMeshManager({
+      sendSignal: (targetId, signal) => {
+        if (this.mode === 'client' && this.clientConn?.isOpen()) {
+          this.sendClientControl({
+            type: 'MESH_SIGNAL',
+            targetId,
+            signal,
+          });
+        }
+      },
+      sendLinkReport: (links) => {
+        if (this.mode === 'client' && this.clientConn?.isOpen()) {
+          this.sendClientControl({
+            type: 'MESH_LINK_REPORT',
+            links,
+          });
+        }
+      },
+      onPeerPose: (pose) => {
+        if (this.mode !== 'client') return;
+        const visual = this.clientRemoteVisuals.get(pose.senderId);
+        if (visual) {
+          visual.applyDirectPeerPose(pose, performance.now());
+        }
+      },
+      onForwardedHostPacket: (payload) => {
+        if (this.mode !== 'client') return;
+        this.handleClientBinary(payload);
+      },
+      onForwardToHost: (payload, fromPeerId) => {
+        if (this.mode !== 'client' || !this.clientConn?.isOpen()) return;
+        // Forward a NAT-bridged sibling's input/ping straight up our fast P2P link to Host!
+        const wrapped = encodeBinaryRelayForward({
+          originId: fromPeerId,
+          targetIds: ['host'],
+          deliverLocally: false,
+          hopTtl: 0,
+          innerPayload: payload,
+        });
+        sendBinaryPreferred(this.clientConn, this.clientRtcOverlay, wrapped);
+      },
+      onTopologyChange: () => {
+        this.notifyListeners();
+      },
+    });
 
     this.unsubscribeDirectory = this.directory.subscribe(() => {
       this.notifyListeners();
@@ -274,7 +388,7 @@ export class MultiplayerManager {
 
     this.unsubscribeInventory = this.deps.inventoryManager.subscribe(() => {
       if (this.mode === 'client' && this.clientConn?.isOpen()) {
-        this.clientConn.send({
+        this.sendClientControl({
           type: 'LOADOUT',
           equipped: this.getLocalEquippedSpecs(),
         });
@@ -320,7 +434,7 @@ export class MultiplayerManager {
       this.deps.localPlayer.setDisplayName(this.playerName);
     }
     if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'SET_NAME', name: this.playerName });
+      this.sendClientControl({ type: 'SET_NAME', name: this.playerName });
     } else if (this.mode === 'host') {
       this.hostMetaVersion++;
       this.broadcastServerInfo();
@@ -413,7 +527,90 @@ export class MultiplayerManager {
       pingMs: this.mode === 'client' ? this.clientPingMs : null,
       connectionKind:
         this.mode === 'client' ? (this.clientConn?.kind ?? null) : null,
+      telemetry: this.buildNetworkTelemetry(),
     };
+  }
+
+  private buildNetworkTelemetry(): NetworkTelemetry {
+    if (this.mode === 'host') {
+      let directPeerCount = 0;
+      let relayPeerCount = 0;
+      for (const c of this.hostClients.values()) {
+        if (c.conn.kind === 'local' || c.conn.kind === 'peerjs' || c.rtcOverlay?.isFastOpen()) {
+          directPeerCount++;
+        } else {
+          relayPeerCount++;
+        }
+      }
+      let helperTargetCount = 0;
+      for (const targets of this.hostRoutingPlan.helperTargetsByHelper.values()) {
+        helperTargetCount += targets.length;
+      }
+      return {
+        meshPeerCount: this.hostRoutingPlan.helperTargetsByHelper.size,
+        jitterMs: null,
+        fastChannelActive: directPeerCount > 0,
+        upgradingToP2P: false,
+        bridgedViaPeerId: null,
+        helperForwardCount: 0,
+        helperTargetCount,
+        directPeerCount,
+        relayPeerCount,
+        effectiveTickHz: 30,
+      };
+    }
+
+    if (this.mode === 'client') {
+      const fastOpen =
+        Boolean(this.clientConn?.hasFastChannel()) ||
+        Boolean(this.clientRtcOverlay?.isFastOpen());
+      const effectiveTickHz = fastOpen
+        ? 30
+        : this.clientConn?.kind === 'peerjs'
+          ? 25
+          : 20;
+      return {
+        meshPeerCount: this.peerMesh.getOpenPeerCount(),
+        jitterMs: this.clientClockSync.getJitterMs(),
+        fastChannelActive: fastOpen,
+        upgradingToP2P:
+          this.clientConn?.kind === 'relay' &&
+          Boolean(this.clientRtcOverlay?.isAttempting()),
+        bridgedViaPeerId: this.clientBridgedViaPeerId,
+        helperForwardCount: this.peerMesh.getHelperForwardCount(),
+        helperTargetCount: this.clientHelperForIds.length,
+        directPeerCount: 0,
+        relayPeerCount: 0,
+        effectiveTickHz,
+      };
+    }
+
+    return {
+      meshPeerCount: 0,
+      jitterMs: null,
+      fastChannelActive: false,
+      upgradingToP2P: false,
+      bridgedViaPeerId: null,
+      helperForwardCount: 0,
+      helperTargetCount: 0,
+      directPeerCount: 0,
+      relayPeerCount: 0,
+      effectiveTickHz: 0,
+    };
+  }
+
+  private sendClientControl(msg: ClientToHostMessage): void {
+    if (!this.clientConn?.isOpen()) {
+      return;
+    }
+    sendControlPreferred(this.clientConn, this.clientRtcOverlay, msg);
+  }
+
+  private sendHostControl(client: HostClientRecord, msg: HostToClientMessage): void {
+    if (!client.conn.isOpen()) {
+      return;
+    }
+    sendControlPreferred(client.conn, client.rtcOverlay, msg);
   }
 
   public getRemoteMapMarkers(): MapPlayerMarker[] {
@@ -832,7 +1029,7 @@ export class MultiplayerManager {
     if (this.mode === 'host') {
       this.hostCreateParty(this.localPlayerId);
     } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'PARTY_CREATE' });
+      this.sendClientControl({ type: 'PARTY_CREATE' });
     }
   }
 
@@ -840,7 +1037,7 @@ export class MultiplayerManager {
     if (this.mode === 'host') {
       this.hostInviteToParty(this.localPlayerId, targetPlayerId);
     } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'PARTY_INVITE', targetPlayerId });
+      this.sendClientControl({ type: 'PARTY_INVITE', targetPlayerId });
     }
   }
 
@@ -851,7 +1048,7 @@ export class MultiplayerManager {
     if (this.mode === 'host') {
       this.hostRespondToInvite(this.localPlayerId, partyId, accept);
     } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'PARTY_RESPOND_INVITE', partyId, accept });
+      this.sendClientControl({ type: 'PARTY_RESPOND_INVITE', partyId, accept });
     }
     this.notifyListeners();
   }
@@ -860,7 +1057,7 @@ export class MultiplayerManager {
     if (this.mode === 'host') {
       this.hostLeaveParty(this.localPlayerId);
     } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'PARTY_LEAVE' });
+      this.sendClientControl({ type: 'PARTY_LEAVE' });
     }
   }
 
@@ -868,13 +1065,13 @@ export class MultiplayerManager {
     if (this.mode === 'host') {
       this.hostKickFromParty(this.localPlayerId, targetPlayerId);
     } else if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'PARTY_KICK', targetPlayerId });
+      this.sendClientControl({ type: 'PARTY_KICK', targetPlayerId });
     }
   }
 
   public notifyLocalRespawn(): void {
     if (this.mode === 'client' && this.clientConn?.isOpen()) {
-      this.clientConn.send({ type: 'RESPAWN' });
+      this.sendClientControl({ type: 'RESPAWN' });
     }
   }
 
@@ -966,10 +1163,17 @@ export class MultiplayerManager {
       hostHooks,
     );
 
-    // 4. Local Host petals + combat
+    // 4. Local Host petals + combat (spatially queried nearby enemies for O(1) Daisy targeting)
+    const hostNearbyEnemies = this.deps.enemySystem.queryEnemiesInAABB(
+      camX - 12,
+      camY - 12,
+      camX + 12,
+      camY + 12,
+      this.hostDaisyQueryScratch,
+    );
     this.deps.localPetalSystem.update(
       this.deps.localPlayer,
-      this.deps.enemySystem.getEnemies(),
+      hostNearbyEnemies,
       deltaTime,
       centerX,
       centerY,
@@ -1004,9 +1208,18 @@ export class MultiplayerManager {
 
       if (client.player.isAlive()) {
         client.petalSystem.view.visible = true;
+        const cpx = client.player.position.x;
+        const cpy = client.player.position.y;
+        const clientNearby = this.deps.enemySystem.queryEnemiesInAABB(
+          cpx - 12,
+          cpy - 12,
+          cpx + 12,
+          cpy + 12,
+          this.hostDaisyQueryScratch,
+        );
         client.petalSystem.update(
           client.player,
-          this.deps.enemySystem.getEnemies(),
+          clientNearby,
           deltaTime,
           centerX,
           centerY,
@@ -1035,18 +1248,19 @@ export class MultiplayerManager {
       hostHooks,
     );
 
-    // 7. Broadcast state snapshots to connected clients (20 Hz P2P/local, 16 Hz relay)
-    this.hostSnapshotTimer += deltaTime;
-    const hasRelayClient = this.hasAnyRelayClient();
-    const interval = hasRelayClient
-      ? RELAY_SNAPSHOT_INTERVAL_SEC
-      : SNAPSHOT_INTERVAL_SEC;
-    if (this.hostSnapshotTimer >= interval) {
-      this.hostSnapshotTimer = 0;
-      this.broadcastHostSnapshots();
+    // 7. Periodically recompute cooperative peer-mesh fan-out & NAT-bridge topology
+    if (this.hostClients.size >= 2) {
+      this.hostTopologyTimer += deltaTime;
+      if (this.hostTopologyTimer >= TOPOLOGY_RECOMPUTE_INTERVAL_SEC) {
+        this.hostTopologyTimer = 0;
+        this.recomputeHostMeshTopology();
+      }
     }
 
-    // 8. Periodically refresh party HUD HP bars on Host (~4 Hz when in a party)
+    // 8. Per-client adaptive binary delta snapshots + collective peer fan-out (30 Hz P2P/local, 20 Hz relay)
+    this.broadcastHostSnapshotsAdaptive(deltaTime);
+
+    // 9. Periodically refresh party HUD HP bars on Host (~4 Hz when in a party)
     if (localParty) {
       this.hostHudRefreshTimer += deltaTime;
       if (this.hostHudRefreshTimer >= UI_HUD_REFRESH_INTERVAL_SEC) {
@@ -1057,8 +1271,11 @@ export class MultiplayerManager {
   }
 
   /**
-   * Advances Client-side frame: sends compact deduplicated inputs to Host,
-   * tracks live ping, and smoothly renders host-synced world state at native FPS.
+   * Advances Client-side frame:
+   * - Smoothly bleeds any reconciled position error without visual snapping
+   * - Sends redundant binary input bundles (30 Hz P2P/local + immediate urgent flush on turns/stops)
+   * - Broadcasts 26-byte direct 1-hop PeerMesh poses to connected players
+   * - Renders enemies, remote players & petals via adaptive Hermite snapshot interpolation
    */
   public updateClientFrame(
     input: Omit<ClientInputState, 'seq'>,
@@ -1067,57 +1284,157 @@ export class MultiplayerManager {
     viewportHeight: number,
     pixelsPerWorldUnit: number,
   ): void {
+    const dt = Math.max(deltaTime, 0);
+    const nowMs = performance.now();
+
+    // 0. Smoothly bleed reconciled position error into localPlayer so host corrections glide seamlessly
+    if (
+      Math.abs(this.pendingReconcileX) > 1e-4 ||
+      Math.abs(this.pendingReconcileY) > 1e-4
+    ) {
+      const bleed = 1 - Math.exp(-18 * dt);
+      const stepX = this.pendingReconcileX * bleed;
+      const stepY = this.pendingReconcileY * bleed;
+      this.pendingReconcileX -= stepX;
+      this.pendingReconcileY -= stepY;
+      this.deps.localPlayer.setPosition(
+        this.deps.localPlayer.position.x + stepX,
+        this.deps.localPlayer.position.y + stepY,
+      );
+      resolveCircleMapCollision(
+        this.deps.localPlayer.position,
+        this.deps.localPlayer.radius,
+      );
+      if (
+        this.pendingReconcileX * this.pendingReconcileX +
+          this.pendingReconcileY * this.pendingReconcileY <
+        1e-6
+      ) {
+        this.pendingReconcileX = 0;
+        this.pendingReconcileY = 0;
+      }
+    }
+
     const centerX = viewportWidth * 0.5;
     const centerY = viewportHeight * 0.5;
     const camX = this.deps.localPlayer.position.x;
     const camY = this.deps.localPlayer.position.y;
 
-    // 1. Send compact wire input to Host (~25 Hz P2P/local, ~20 Hz relay, 4 Hz idle keepalive)
-    this.clientInputTimer += deltaTime;
-    this.clientIdleSinceLastInputSec += deltaTime;
-    const inputInterval =
-      this.clientConn?.kind === 'relay'
+    // 1. Send redundant binary input bundle to Host (30 Hz P2P/local, 20 Hz relay, instant flush on sharp changes)
+    this.clientInputTimer += dt;
+    this.clientUrgentInputCooldown = Math.max(0, this.clientUrgentInputCooldown - dt);
+    this.clientIdleSinceLastInputSec += dt;
+
+    const hasFastHostLink =
+      Boolean(this.clientConn?.hasFastChannel()) ||
+      Boolean(this.clientRtcOverlay?.isFastOpen()) ||
+      (this.clientBridgedViaPeerId !== null &&
+        this.peerMesh.hasOpenLink(this.clientBridgedViaPeerId));
+
+    const inputInterval = hasFastHostLink
+      ? CLIENT_INPUT_INTERVAL_SEC
+      : this.clientConn?.kind === 'relay'
         ? RELAY_INPUT_INTERVAL_SEC
         : CLIENT_INPUT_INTERVAL_SEC;
-    if (this.clientConn?.isOpen() && this.clientInputTimer >= inputInterval) {
-      this.clientInputTimer = 0;
-      const nextSeq = this.clientInputSeq + 1;
-      const wireTuple = encodeWireInput({ ...input, seq: nextSeq });
-      const changed = !areWireInputsEqual(this.lastSentInputTuple, wireTuple);
 
-      if (changed || this.clientIdleSinceLastInputSec >= IDLE_INPUT_KEEPALIVE_SEC) {
+    if (this.clientConn?.isOpen()) {
+      const candidateTuple = encodeWireInput({ ...input, seq: this.clientInputSeq + 1 });
+      const changed = !areWireInputsEqual(this.lastSentInputTuple, candidateTuple);
+      const urgentChange =
+        changed &&
+        this.clientUrgentInputCooldown <= 0 &&
+        isUrgentInputChange(this.lastSentInputTuple, candidateTuple);
+      const dueRegular = this.clientInputTimer >= inputInterval;
+
+      if (
+        urgentChange ||
+        (dueRegular &&
+          (changed || this.clientIdleSinceLastInputSec >= IDLE_INPUT_KEEPALIVE_SEC))
+      ) {
+        this.clientInputTimer = 0;
+        this.clientUrgentInputCooldown = CLIENT_URGENT_INPUT_MIN_SEC;
+        const nextSeq = this.clientInputSeq + 1;
+        const fullInput: ClientInputState = { ...input, seq: nextSeq };
         this.clientInputSeq = nextSeq;
-        this.lastSentInputTuple = wireTuple;
+        this.lastSentInputTuple = candidateTuple;
         this.clientIdleSinceLastInputSec = 0;
+
+        this.recentClientInputs.push(fullInput);
+        if (this.recentClientInputs.length > 3) {
+          this.recentClientInputs.shift();
+        }
+
         this.clientPredHistory.push({
           seq: nextSeq,
+          input: fullInput,
+          dt: Math.min(dt, 0.05),
           x: this.deps.localPlayer.position.x,
           y: this.deps.localPlayer.position.y,
         });
         if (this.clientPredHistory.length > MAX_PREDICTION_HISTORY) {
           this.clientPredHistory.shift();
         }
-        this.clientConn.send({ type: 'I', d: wireTuple });
+
+        const binInput = encodeBinaryInputBundle(
+          this.clientLastSnapshotTick,
+          this.recentClientInputs,
+        );
+
+        // If NAT-bridged through a P2P peer helper while our own Host link is MQTT Relay,
+        // route our fast binary input through the P2P bridge Helper for lower latency!
+        let sentViaBridge = false;
+        if (
+          this.clientConn.kind === 'relay' &&
+          !this.clientRtcOverlay?.isFastOpen() &&
+          this.clientBridgedViaPeerId !== null
+        ) {
+          sentViaBridge = this.peerMesh.sendToHostViaPeerBridge(
+            this.clientBridgedViaPeerId,
+            binInput,
+          );
+        }
+        if (!sentViaBridge) {
+          sendBinaryPreferred(this.clientConn, this.clientRtcOverlay, binInput);
+        }
       }
     }
 
-    // 2. Periodic latency ping (~every 2.5s)
-    this.clientPingTimer += deltaTime;
-    if (this.clientConn?.isOpen() && this.clientPingTimer >= PING_INTERVAL_SEC) {
-      this.clientPingTimer = 0;
-      this.clientConn.send({ type: 'PING', ts: Math.round(performance.now()) });
+    // 2. Broadcast 26-byte direct 1-hop PeerMesh pose to nearby connected players (30 Hz)
+    this.clientMeshPoseTimer += dt;
+    if (this.clientMeshPoseTimer >= MESH_POSE_INTERVAL_SEC) {
+      this.clientMeshPoseTimer = 0;
+      if (this.deps.localPlayer.isAlive()) {
+        const look = this.deps.localPlayer.getLookOffset();
+        this.peerMesh.broadcastLocalPose(
+          this.deps.localPlayer.position.x,
+          this.deps.localPlayer.position.y,
+          this.deps.localPlayer.velocity.x,
+          this.deps.localPlayer.velocity.y,
+          look.x,
+          look.y,
+          this.deps.localPetalSystem.getOrbitAngle(),
+        );
+      }
     }
 
-    // 3. Throttled HUD HP bar refresh (~4 Hz when in a party)
-    if (this.clientParties.length > 0) {
-      this.clientHudRefreshTimer += deltaTime;
-      if (this.clientHudRefreshTimer >= UI_HUD_REFRESH_INTERVAL_SEC) {
-        this.clientHudRefreshTimer = 0;
+    // 3. Periodic binary RTT & clock-sync ping (~every 2s)
+    this.clientPingTimer += dt;
+    if (this.clientConn?.isOpen() && this.clientPingTimer >= PING_INTERVAL_SEC) {
+      this.clientPingTimer = 0;
+      const pingBytes = encodeBinaryPing(Math.round(nowMs));
+      sendBinaryPreferred(this.clientConn, this.clientRtcOverlay, pingBytes);
+    }
+
+    // 4. Throttled HUD refresh (~4 Hz)
+    this.clientHudRefreshTimer += dt;
+    if (this.clientHudRefreshTimer >= UI_HUD_REFRESH_INTERVAL_SEC) {
+      this.clientHudRefreshTimer = 0;
+      if (this.clientParties.length > 0) {
         this.notifyListeners();
       }
     }
 
-    // 4. Smoothly interpolate local petals at native 60-144 FPS around localPlayer
+    // 5. Smoothly interpolate & extrapolate local petals at native 60-144 FPS around localPlayer
     const selfSnapshot = this.clientPlayers.get(this.localPlayerId);
     if (selfSnapshot && this.hasReceivedFirstSnapshot) {
       if (this.deps.localPlayer.isAlive()) {
@@ -1133,14 +1450,15 @@ export class MultiplayerManager {
           centerX,
           centerY,
           pixelsPerWorldUnit,
-          deltaTime,
+          dt,
+          this.clientLastSnapshotTick,
         );
       }
     } else {
       this.deps.localPetalSystem.update(
         this.deps.localPlayer,
         [],
-        deltaTime,
+        dt,
         centerX,
         centerY,
         pixelsPerWorldUnit,
@@ -1149,7 +1467,9 @@ export class MultiplayerManager {
       );
     }
 
-    // 5. Dead-reckon & render remote players + their petals
+    const renderServerTimeMs = this.clientClockSync.getRenderTimeMs(nowMs);
+
+    // 6. Hermite-interpolate remote players (Host timeline + 1-hop PeerMesh fast path)
     for (const visual of this.clientRemoteVisuals.values()) {
       visual.updateAndRender(
         camX,
@@ -1157,11 +1477,13 @@ export class MultiplayerManager {
         centerX,
         centerY,
         pixelsPerWorldUnit,
-        deltaTime,
+        dt,
+        renderServerTimeMs,
+        nowMs,
       );
     }
 
-    // 6. Render host-authoritative enemies & loot drops
+    // 7. Hermite-interpolate host-authoritative enemies & loot drops
     this.deps.enemySystem.syncFromHostSnapshot(
       this.clientEnemies,
       this.clientLoot,
@@ -1170,7 +1492,9 @@ export class MultiplayerManager {
       viewportWidth,
       viewportHeight,
       pixelsPerWorldUnit,
-      deltaTime,
+      dt,
+      this.clientLastSnapshotServerMs > 0 ? this.clientLastSnapshotServerMs : undefined,
+      this.clientLastSnapshotServerMs > 0 ? renderServerTimeMs : undefined,
     );
   }
 
@@ -1186,6 +1510,7 @@ export class MultiplayerManager {
   public destroy(): void {
     this.cancelPendingFollow();
     this.teardownCurrentSession(true);
+    this.peerMesh.destroy();
     this.unsubscribeInventory();
     this.unsubscribeDirectory();
     this.directory.destroy();
@@ -1253,6 +1578,17 @@ export class MultiplayerManager {
         return;
       }
       this.handleHostClientMessage(client, msg);
+    });
+
+    conn.onBinaryMessage((data: Uint8Array) => {
+      if (!registeredClientId) {
+        return;
+      }
+      const client = this.hostClients.get(registeredClientId);
+      if (!client) {
+        return;
+      }
+      this.handleHostClientBinary(client, data);
     });
 
     conn.onClose(() => {
@@ -1326,6 +1662,8 @@ export class MultiplayerManager {
       id: clientId,
       name,
       conn,
+      rtcOverlay: null,
+      deltaHistory: new HostClientDeltaHistory(),
       player,
       petalSystem,
       equipped,
@@ -1344,7 +1682,14 @@ export class MultiplayerManager {
       viewportHalfW: 12,
       viewportHalfH: 8,
       lastInputSeq: 0,
+      lastAckedSnapshotTick: 0,
+      lastSentSnapshotTick: 0,
       lastSentMetaVersion: -1,
+      snapshotAccumSec: 1,
+      estimatedRttMs:
+        conn.kind === 'local' ? 1 : conn.kind === 'peerjs' ? 35 : 95,
+      bridgedViaHelperId: null,
+      helperForIds: [],
     };
 
     this.hostClients.set(clientId, record);
@@ -1390,11 +1735,103 @@ export class MultiplayerManager {
       parties: this.buildPartiesArray(),
     });
 
+    // Automatically negotiate in-band dual-channel WebRTC (unordered UDP binary + direct P2P upgrade)
+    if (conn.kind !== 'local') {
+      const overlay = new RtcFastChannelOverlay({
+        initiator: true,
+        sendSignal: (signal) => {
+          if (conn.isOpen()) {
+            conn.send({ type: 'RTC_SIGNAL', signal });
+          }
+        },
+        onFastBinary: (data) => {
+          const live = this.hostClients.get(clientId);
+          if (live) {
+            this.handleHostClientBinary(live, data);
+          }
+        },
+        onDirectControl: (directMsg) => {
+          const live = this.hostClients.get(clientId);
+          if (live) {
+            this.handleHostClientMessage(live, directMsg as ClientToHostMessage);
+          }
+        },
+        onStateChange: () => {
+          const live = this.hostClients.get(clientId);
+          if (live?.rtcOverlay?.isFastOpen()) {
+            live.estimatedRttMs = Math.min(live.estimatedRttMs, 35);
+          }
+          this.recomputeHostMeshTopology();
+          this.notifyListeners();
+        },
+      });
+      record.rtcOverlay = overlay;
+      overlay.startOffer();
+    }
+
+    // Broadcast updated peer mesh roster so clients form direct P2P links with each other
+    this.broadcastMeshRoster();
+
     this.emitToast(`${name} joined the server.`, 'info');
     this.broadcastToast(`${name} joined the server.`, 'info', clientId);
     this.updateLocalPartyVisuals();
     this.notifyListeners();
     return clientId;
+  }
+
+  private handleHostClientBinary(
+    client: HostClientRecord,
+    data: Uint8Array,
+  ): void {
+    if (data.length === 0) {
+      return;
+    }
+    const tag = data[0];
+    try {
+      if (tag === BIN_PKT_INPUT) {
+        const bundle = decodeBinaryInputBundle(data);
+        if (bundle.ackSnapshotTick === 0) {
+          // Client requested a fresh full keyframe
+          client.lastAckedSnapshotTick = 0;
+        } else if (bundle.ackSnapshotTick > client.lastAckedSnapshotTick) {
+          client.lastAckedSnapshotTick = bundle.ackSnapshotTick;
+        }
+        // Apply the newest input in the redundant bundle (handles UDP out-of-order / loss seamlessly)
+        for (let i = 0; i < bundle.inputs.length; i++) {
+          const inp = bundle.inputs[i];
+          if (inp.seq > client.lastInputSeq) {
+            client.lastInput = inp;
+            client.lastInputSeq = inp.seq;
+            client.viewportHalfW = clamp(inp.viewportHalfW || 12, 4, 40);
+            client.viewportHalfH = clamp(inp.viewportHalfH || 8, 4, 40);
+          }
+        }
+        return;
+      }
+
+      if (tag === BIN_PKT_PING) {
+        const clientTsMs = decodeBinaryPing(data);
+        const pong = encodeBinaryPong(clientTsMs, Math.round(performance.now()));
+        sendBinaryPreferred(client.conn, client.rtcOverlay, pong);
+        return;
+      }
+
+      if (tag === BIN_PKT_RELAY_FWD) {
+        // Peer-bridged client input/ping forwarded by a fast P2P Helper!
+        const fwd = decodeBinaryRelayForward(data);
+        const originClient = this.hostClients.get(fwd.originId);
+        if (
+          originClient &&
+          originClient.id !== client.id &&
+          fwd.innerPayload.length > 0 &&
+          fwd.innerPayload[0] !== BIN_PKT_RELAY_FWD
+        ) {
+          this.handleHostClientBinary(originClient, fwd.innerPayload);
+        }
+      }
+    } catch {
+      // Ignore malformed binary frame
+    }
   }
 
   private handleHostClientMessage(
@@ -1419,7 +1856,27 @@ export class MultiplayerManager {
         break;
 
       case 'PING':
-        client.conn.send({ type: 'PONG', ts: msg.ts });
+        this.sendHostControl(client, { type: 'PONG', ts: msg.ts });
+        break;
+
+      case 'RTC_SIGNAL':
+        client.rtcOverlay?.handleSignal(msg.signal);
+        break;
+
+      case 'MESH_SIGNAL': {
+        const target = this.hostClients.get(msg.targetId);
+        if (target && target.id !== client.id) {
+          this.sendHostControl(target, {
+            type: 'MESH_SIGNAL',
+            fromId: client.id,
+            signal: msg.signal,
+          });
+        }
+        break;
+      }
+
+      case 'MESH_LINK_REPORT':
+        this.hostTopologyPlanner.updateClientLinks(client.id, msg.links);
         break;
 
       case 'LOADOUT':
@@ -1481,6 +1938,10 @@ export class MultiplayerManager {
     }
     this.hostClients.delete(clientId);
     this.hostPendingInvites.delete(clientId);
+    this.hostTopologyPlanner.removeClient(clientId);
+    client.rtcOverlay?.destroy();
+    client.rtcOverlay = null;
+    client.deltaHistory.clear();
     this.hostLeaveParty(clientId);
     this.hostMetaVersion++;
 
@@ -1494,9 +1955,73 @@ export class MultiplayerManager {
     }
     client.petalSystem.destroy();
 
+    this.broadcastMeshRoster();
+    this.recomputeHostMeshTopology();
+
     this.emitToast(`${client.name} left the server.`, 'info');
     this.broadcastToast(`${client.name} left the server.`, 'info');
     this.notifyListeners();
+  }
+
+  private broadcastMeshRoster(): void {
+    if (this.mode !== 'host' || this.hostClients.size === 0) {
+      return;
+    }
+    const peers: MeshPeerInfo[] = [];
+    for (const c of this.hostClients.values()) {
+      peers.push({ id: c.id, name: c.name });
+    }
+    for (const c of this.hostClients.values()) {
+      this.sendHostControl(c, { type: 'MESH_ROSTER', peers });
+    }
+  }
+
+  private recomputeHostMeshTopology(): void {
+    if (this.mode !== 'host') {
+      return;
+    }
+    const nodes: HostClientLinkNode[] = [];
+    for (const c of this.hostClients.values()) {
+      const hasFastP2P =
+        c.conn.kind === 'peerjs' || Boolean(c.rtcOverlay?.isFastOpen());
+      const isRelayOnly =
+        c.conn.kind === 'relay' && !c.rtcOverlay?.isFastOpen();
+      const ackLag =
+        c.lastSentSnapshotTick > 0
+          ? c.lastSentSnapshotTick - c.lastAckedSnapshotTick
+          : 0;
+      nodes.push({
+        id: c.id,
+        x: c.player.position.x,
+        y: c.player.position.y,
+        isRelayOnly,
+        hasDirectFastP2P: hasFastP2P,
+        hostRttMs: c.estimatedRttMs,
+        healthyBridge: ackLag <= 5,
+      });
+    }
+
+    const plan = this.hostTopologyPlanner.computePlan(nodes);
+    this.hostRoutingPlan = plan;
+
+    // Notify clients whenever their Helper or NAT-Bridge role changes
+    for (const c of this.hostClients.values()) {
+      const nextBridgedVia = plan.bridgeHelperByClient.get(c.id) ?? null;
+      const nextHelperFor = plan.helperTargetsByHelper.get(c.id) ?? [];
+      const changed =
+        c.bridgedViaHelperId !== nextBridgedVia ||
+        c.helperForIds.length !== nextHelperFor.length ||
+        c.helperForIds.some((id, idx) => id !== nextHelperFor[idx]);
+      if (changed) {
+        c.bridgedViaHelperId = nextBridgedVia;
+        c.helperForIds = [...nextHelperFor];
+        this.sendHostControl(c, {
+          type: 'MESH_ROLE_UPDATE',
+          helperFor: c.helperForIds,
+          bridgedVia: c.bridgedViaHelperId,
+        });
+      }
+    }
   }
 
   private handleHostLootCollected(
@@ -1522,15 +2047,17 @@ export class MultiplayerManager {
         }
       } else {
         const target = this.hostClients.get(recipientId);
-        target?.conn.send({
-          type: 'LOOT_GRANT',
-          dropId: drop.id,
-          petalId: drop.petalId,
-          rarity: drop.rarity,
-          collectorId: collector.id,
-          collectorName,
-          isPartyShare,
-        });
+        if (target) {
+          this.sendHostControl(target, {
+            type: 'LOOT_GRANT',
+            dropId: drop.id,
+            petalId: drop.petalId,
+            rarity: drop.rarity,
+            collectorId: collector.id,
+            collectorName,
+            isPartyShare,
+          });
+        }
       }
     }
 
@@ -1543,35 +2070,88 @@ export class MultiplayerManager {
       return;
     }
     for (const client of this.hostClients.values()) {
-      client.conn.send({
+      this.sendHostControl(client, {
         type: 'LOOT_DESPAWN',
         dropIds,
       });
     }
   }
 
-  private hasAnyRelayClient(): boolean {
-    for (const c of this.hostClients.values()) {
-      if (c.conn.kind === 'relay') {
-        return true;
-      }
+  private getTargetSnapshotIntervalForClient(client: HostClientRecord): number {
+    if (client.conn.kind === 'local' || client.rtcOverlay?.isFastOpen()) {
+      return FAST_SNAPSHOT_INTERVAL_SEC;
     }
-    return false;
+    if (client.bridgedViaHelperId !== null) {
+      return FAST_SNAPSHOT_INTERVAL_SEC;
+    }
+    if (client.conn.kind === 'peerjs') {
+      return PEERJS_SNAPSHOT_INTERVAL_SEC;
+    }
+    return RELAY_SNAPSHOT_INTERVAL_SEC;
   }
 
-  private broadcastHostSnapshots(): void {
+  private cullPlayersForClient(
+    allPlayers: readonly NetPlayerState[],
+    client: HostClientRecord,
+    clientPartyId: string | null,
+  ): NetPlayerState[] {
+    const cx = client.player.position.x;
+    const cy = client.player.position.y;
+    const maxDx = client.viewportHalfW + 18;
+    const maxDy = client.viewportHalfH + 18;
+    const out: NetPlayerState[] = new Array(allPlayers.length);
+
+    for (let i = 0; i < allPlayers.length; i++) {
+      const p = allPlayers[i];
+      const keepDetail =
+        p.id === client.id ||
+        (clientPartyId !== null && p.partyId === clientPartyId) ||
+        (Math.abs(p.x - cx) <= maxDx && Math.abs(p.y - cy) <= maxDy);
+      out[i] = keepDetail ? p : { ...p, isDetailed: false, petals: [] };
+    }
+    return out;
+  }
+
+  /**
+   * Per-client adaptive binary delta snapshot broadcaster with:
+   * - Independent per-client send rates (30 Hz P2P/local/bridged, 25 Hz PeerJS, 20 Hz Relay)
+   * - Per-client bufferedAmount backpressure congestion control
+   * - True baseline-acknowledged binary delta compression
+   * - Cooperative Cluster Fan-Out Tree (pools players' upload bandwidth!)
+   * - Peer-Assisted NAT Bridging with instant automatic failover!
+   */
+  private broadcastHostSnapshotsAdaptive(deltaTime: number): void {
     if (this.hostClients.size === 0) {
       return;
     }
+
+    const dueClients: HostClientRecord[] = [];
+    for (const client of this.hostClients.values()) {
+      if (!client.conn.isOpen()) {
+        continue;
+      }
+      client.snapshotAccumSec += deltaTime;
+      const interval = this.getTargetSnapshotIntervalForClient(client);
+      if (client.snapshotAccumSec >= interval) {
+        client.snapshotAccumSec = Math.min(client.snapshotAccumSec - interval, interval);
+        dueClients.push(client);
+      }
+    }
+
+    if (dueClients.length === 0) {
+      return;
+    }
+
     this.hostSnapshotTick += 1;
-    const players = this.buildAllNetPlayerStates();
+    const serverTimeMs = Math.round(performance.now());
+    const allPlayers = this.buildAllNetPlayerStates();
     let cachedMeta: WireSnapshotMeta | null = null;
 
     const getMeta = (): WireSnapshotMeta => {
       if (!cachedMeta) {
         const pm: WireSnapshotMeta['pm'] = {};
-        for (let i = 0; i < players.length; i++) {
-          const p = players[i];
+        for (let i = 0; i < allPlayers.length; i++) {
+          const p = allPlayers[i];
           pm[p.id] = [p.name, p.maxHp, p.isHost ? 1 : 0, p.partyId];
         }
         cachedMeta = {
@@ -1584,10 +2164,159 @@ export class MultiplayerManager {
       return cachedMeta;
     };
 
-    for (const client of this.hostClients.values()) {
-      if (!client.conn.isOpen()) {
+    const dueSet = new Set<string>(dueClients.map((c) => c.id));
+    const handledByCluster = new Set<string>();
+
+    // 1. Cooperative Cluster Fan-Out: upload shared cluster enemies ONCE to fast P2P Helper,
+    //    Helper fans it out to nearby siblings over their direct WebRTC mesh!
+    for (let g = 0; g < this.hostRoutingPlan.clusterGroups.length; g++) {
+      const group = this.hostRoutingPlan.clusterGroups[g];
+      if (!dueSet.has(group.helperId)) {
         continue;
       }
+      const helper = this.hostClients.get(group.helperId);
+      if (
+        !helper ||
+        !helper.conn.isOpen() ||
+        !helper.rtcOverlay?.isFastOpen() ||
+        getEffectiveBufferedAmount(helper.conn, helper.rtcOverlay) > MAX_BUFFERED_P2P_BYTES
+      ) {
+        continue;
+      }
+
+      const activeFollowers: HostClientRecord[] = [];
+      let minX = helper.player.position.x - helper.viewportHalfW;
+      let maxX = helper.player.position.x + helper.viewportHalfW;
+      let minY = helper.player.position.y - helper.viewportHalfH;
+      let maxY = helper.player.position.y + helper.viewportHalfH;
+
+      for (let f = 0; f < group.followerIds.length; f++) {
+        const follower = this.hostClients.get(group.followerIds[f]);
+        if (!follower || !follower.conn.isOpen()) {
+          continue;
+        }
+        const ackLag = follower.lastSentSnapshotTick - follower.lastAckedSnapshotTick;
+        if (ackLag > 5) {
+          continue; // Failover: send directly instead
+        }
+        activeFollowers.push(follower);
+        minX = Math.min(minX, follower.player.position.x - follower.viewportHalfW);
+        maxX = Math.max(maxX, follower.player.position.x + follower.viewportHalfW);
+        minY = Math.min(minY, follower.player.position.y - follower.viewportHalfH);
+        maxY = Math.max(maxY, follower.player.position.y + follower.viewportHalfH);
+      }
+
+      if (activeFollowers.length === 0) {
+        continue;
+      }
+
+      const centerX = (minX + maxX) * 0.5;
+      const centerY = (minY + maxY) * 0.5;
+      const halfW = (maxX - minX) * 0.5;
+      const halfH = (maxY - minY) * 0.5;
+      const sharedEnemies = this.deps.enemySystem.getEnemiesNearViewport(
+        centerX,
+        centerY,
+        halfW,
+        halfH,
+      );
+
+      // Encode ONE shared cluster world snapshot (enemies + all players) for Helper + Followers
+      const { bytes: clusterBytes } = encodeBinarySnapshot({
+        tick: this.hostSnapshotTick,
+        serverTimeMs,
+        yourInputSeq: 0,
+        players: allPlayers,
+        enemies: sharedEnemies,
+        loot: [],
+        baseline: null,
+        isClusterBroadcast: true,
+      });
+
+      const fwdPacket = encodeBinaryRelayForward({
+        originId: 'host',
+        targetIds: activeFollowers.map((f) => f.id),
+        deliverLocally: true,
+        hopTtl: 1,
+        innerPayload: clusterBytes,
+      });
+      sendBinaryPreferred(helper.conn, helper.rtcOverlay, fwdPacket);
+
+      // Send tiny personal micro-delta (0 enemies, only yourInputSeq + self + private loot + meta)
+      const clusterParticipants = [helper, ...activeFollowers];
+      for (let m = 0; m < clusterParticipants.length; m++) {
+        const member = clusterParticipants[m];
+        handledByCluster.add(member.id);
+        const partyId = this.getHostPlayerPartyId(member.id);
+        const loot = this.deps.enemySystem.getVisibleLootForPlayer(member.id, partyId);
+        const selfOnly = allPlayers.filter((p) => p.id === member.id);
+        const needsMeta = member.lastSentMetaVersion !== this.hostMetaVersion;
+        const baseline = member.deltaHistory.get(member.lastAckedSnapshotTick);
+
+        const { bytes: microBytes, frame } = encodeBinarySnapshot({
+          tick: this.hostSnapshotTick,
+          serverTimeMs,
+          yourInputSeq: member.lastInputSeq,
+          players: selfOnly,
+          enemies: [],
+          loot,
+          meta: needsMeta ? getMeta() : undefined,
+          baseline,
+          isClusterBroadcast: false,
+          isPersonalMicro: true,
+        });
+        member.deltaHistory.record(frame);
+        member.lastSentSnapshotTick = this.hostSnapshotTick;
+        if (needsMeta) {
+          member.lastSentMetaVersion = this.hostMetaVersion;
+        }
+        sendBinaryPreferred(member.conn, member.rtcOverlay, microBytes);
+      }
+    }
+
+    // 2. Direct & NAT-Bridged per-client delta snapshots
+    for (let i = 0; i < dueClients.length; i++) {
+      const client = dueClients[i];
+      if (handledByCluster.has(client.id)) {
+        continue;
+      }
+
+      const isFastLink =
+        client.conn.kind === 'local' || Boolean(client.rtcOverlay?.isFastOpen());
+      const bufferLimit = isFastLink
+        ? MAX_BUFFERED_P2P_BYTES
+        : MAX_BUFFERED_RELAY_BYTES;
+
+      // Check whether this relay-stuck client is NAT-bridged through a fast P2P Helper
+      let bridgeHelper: HostClientRecord | null = null;
+      if (client.bridgedViaHelperId) {
+        const ackLag = client.lastSentSnapshotTick - client.lastAckedSnapshotTick;
+        if (ackLag > 4) {
+          // Instant failover back to direct delivery if bridged client fell behind!
+          this.hostTopologyPlanner.markBridgeFallback(client.id);
+          client.bridgedViaHelperId = null;
+        } else {
+          const cand = this.hostClients.get(client.bridgedViaHelperId);
+          if (
+            cand &&
+            cand.conn.isOpen() &&
+            cand.rtcOverlay?.isFastOpen() &&
+            getEffectiveBufferedAmount(cand.conn, cand.rtcOverlay) <
+              MAX_BUFFERED_P2P_BYTES
+          ) {
+            bridgeHelper = cand;
+          }
+        }
+      }
+
+      // Congestion backpressure guard: drop volatile snapshot for congested direct client instead of queuing lag
+      if (
+        !bridgeHelper &&
+        getEffectiveBufferedAmount(client.conn, client.rtcOverlay) > bufferLimit
+      ) {
+        continue;
+      }
+
       const partyId = this.getHostPlayerPartyId(client.id);
       const enemies = this.deps.enemySystem.getEnemiesNearViewport(
         client.player.position.x,
@@ -1599,22 +2328,44 @@ export class MultiplayerManager {
         client.id,
         partyId,
       );
-
+      const culledPlayers = this.cullPlayersForClient(allPlayers, client, partyId);
       const needsMeta = client.lastSentMetaVersion !== this.hostMetaVersion;
-      const wire = encodeWireSnapshot({
+      const baseline = client.deltaHistory.get(client.lastAckedSnapshotTick);
+
+      const { bytes, frame } = encodeBinarySnapshot({
         tick: this.hostSnapshotTick,
+        serverTimeMs,
         yourInputSeq: client.lastInputSeq,
-        players,
+        players: culledPlayers,
         enemies,
         loot,
         meta: needsMeta ? getMeta() : undefined,
+        baseline,
+        isClusterBroadcast: false,
       });
 
+      client.deltaHistory.record(frame);
+      client.lastSentSnapshotTick = this.hostSnapshotTick;
       if (needsMeta) {
         client.lastSentMetaVersion = this.hostMetaVersion;
       }
 
-      client.conn.send({ type: 'S', d: wire });
+      if (bridgeHelper) {
+        const bridgedFrame = encodeBinaryRelayForward({
+          originId: 'host',
+          targetIds: [client.id],
+          deliverLocally: false,
+          hopTtl: 1,
+          innerPayload: bytes,
+        });
+        sendBinaryPreferred(
+          bridgeHelper.conn,
+          bridgeHelper.rtcOverlay,
+          bridgedFrame,
+        );
+      } else {
+        sendBinaryPreferred(client.conn, client.rtcOverlay, bytes);
+      }
     }
   }
 
@@ -1989,6 +2740,10 @@ export class MultiplayerManager {
     this.clientParties = welcome.parties;
     this.clientEnemies = [];
     this.clientLoot = [];
+    this.clientLastSnapshotTick = 0;
+    this.clientLastSnapshotServerMs = 0;
+    this.clientBinaryDecoder.clear();
+    this.clientClockSync.reset();
     this.clientPlayerMeta.clear();
     for (const p of welcome.players) {
       this.clientPlayerMeta.set(p.id, {
@@ -1999,13 +2754,55 @@ export class MultiplayerManager {
       });
     }
     this.clientPredHistory.length = 0;
+    this.recentClientInputs.length = 0;
+    this.pendingReconcileX = 0;
+    this.pendingReconcileY = 0;
     this.lastSentInputTuple = null;
     this.clientPingMs = null;
     this.clientPingTimer = PING_INTERVAL_SEC; // measure ping right away
+    this.clientBridgedViaPeerId = null;
+    this.clientHelperForIds = [];
     this.incomingInvites = [];
     this.hasReceivedFirstSnapshot = false;
     this.statusMessage = `Connected to "${welcome.serverInfo.serverName}" (${welcome.serverInfo.joinCode})`;
     this.lastError = null;
+
+    // Attach binary message listener on the base connection
+    conn.onBinaryMessage((data) => {
+      if (this.clientConn === conn) {
+        this.handleClientBinary(data);
+      }
+    });
+
+    // Attach in-band native WebRTC Dual-Channel overlay (unordered UDP binary + Relay->P2P upgrade!)
+    this.clientRtcOverlay?.destroy();
+    this.clientRtcOverlay = null;
+    if (conn.kind !== 'local') {
+      this.clientRtcOverlay = new RtcFastChannelOverlay({
+        initiator: false,
+        sendSignal: (signal) => {
+          if (this.clientConn === conn && conn.isOpen()) {
+            conn.send({ type: 'RTC_SIGNAL', signal });
+          }
+        },
+        onFastBinary: (data) => {
+          if (this.clientConn === conn) {
+            this.handleClientBinary(data);
+          }
+        },
+        onDirectControl: (directMsg) => {
+          if (this.clientConn === conn) {
+            this.handleClientMessage(directMsg as HostToClientMessage);
+          }
+        },
+        onStateChange: () => {
+          this.notifyListeners();
+        },
+      });
+    }
+
+    // Start direct client-to-client WebRTC Mesh
+    this.peerMesh.start(welcome.playerId);
 
     // Clear any solo enemies/loot before mirroring host
     this.deps.enemySystem.clearAllEnemies();
@@ -2020,7 +2817,7 @@ export class MultiplayerManager {
     this.deps.localPlayer.setDisplayName(this.playerName);
     this.deps.onForceRespawnReset?.();
 
-    this.applyClientPlayersState(welcome.players);
+    this.applyClientPlayersState(welcome.players, 0, performance.now());
     this.updateLocalPartyVisuals();
 
     this.directory.recordRecentServer({
@@ -2037,6 +2834,108 @@ export class MultiplayerManager {
       'success',
     );
     this.notifyListeners();
+  }
+
+  private handleClientBinary(data: Uint8Array): void {
+    if (data.length === 0 || this.mode !== 'client') {
+      return;
+    }
+    const tag = data[0];
+    try {
+      if (tag === BIN_PKT_RELAY_FWD) {
+        // We are a Helper peer: immediately fan out innerPayload to target mesh peers!
+        const fwd = decodeBinaryRelayForward(data);
+        if (fwd.hopTtl > 0 && fwd.targetIds.length > 0) {
+          this.peerMesh.forwardHostPayloadToPeers(fwd.targetIds, fwd.innerPayload);
+        }
+        if (fwd.deliverLocally) {
+          this.handleClientBinary(fwd.innerPayload);
+        }
+        return;
+      }
+
+      if (tag === BIN_PKT_PONG) {
+        const { clientTsMs, serverTimeMs } = decodeBinaryPong(data);
+        const rtt = this.clientClockSync.recordPong(
+          clientTsMs,
+          serverTimeMs,
+          performance.now(),
+        );
+        this.clientPingMs = rtt;
+        this.notifyListeners();
+        return;
+      }
+
+      if (tag === BIN_PKT_SNAPSHOT) {
+        const decoded = this.clientBinaryDecoder.decode(
+          data,
+          this.clientPlayerMeta,
+        );
+        if (!decoded) {
+          // Baseline missing after packet loss burst: ack 0 so Host sends a full keyframe next tick
+          this.clientLastSnapshotTick = 0;
+          return;
+        }
+
+        // Drop stale out-of-order UDP snapshots (allow cluster & personal ticks at the same tick number)
+        if (
+          !decoded.isClusterBroadcast &&
+          decoded.tick < this.clientLastSnapshotTick
+        ) {
+          return;
+        }
+
+        this.hasReceivedFirstSnapshot = true;
+        const localNow = performance.now();
+        const serverMs = this.clientClockSync.recordSnapshotArrival(
+          decoded.serverTimeMs,
+          localNow,
+        );
+        this.clientLastSnapshotServerMs = serverMs;
+
+        if (!decoded.isClusterBroadcast) {
+          this.clientLastSnapshotTick = decoded.tick;
+        }
+
+        const metaUpdated = Boolean(decoded.meta);
+        if (decoded.meta) {
+          this.clientServerInfo = decoded.meta.s;
+          this.clientParties = decoded.meta.pa;
+        }
+
+        if (decoded.isClusterBroadcast) {
+          // Shared cluster broadcast from Host / Helper: update enemies & remote players only
+          this.clientEnemies = decoded.enemies;
+          this.applyClientPlayersState(decoded.players, 0, serverMs, 'remote-only');
+        } else if (decoded.isPersonalMicro) {
+          // Personal micro-delta accompanying a cluster broadcast: update self, loot & meta
+          this.clientLoot = decoded.loot;
+          this.applyClientPlayersState(
+            decoded.players,
+            decoded.yourInputSeq,
+            serverMs,
+            'self-only',
+          );
+        } else {
+          // Standard full/delta snapshot
+          this.clientEnemies = decoded.enemies;
+          this.clientLoot = decoded.loot;
+          this.applyClientPlayersState(
+            decoded.players,
+            decoded.yourInputSeq,
+            serverMs,
+            'all',
+          );
+        }
+
+        if (metaUpdated) {
+          this.updateLocalPartyVisuals();
+          this.notifyListeners();
+        }
+      }
+    } catch {
+      // Ignore malformed UDP binary frame
+    }
   }
 
   private handleClientMessage(msg: HostToClientMessage): void {
@@ -2152,6 +3051,24 @@ export class MultiplayerManager {
         break;
       }
 
+      case 'RTC_SIGNAL':
+        this.clientRtcOverlay?.handleSignal(msg.signal);
+        break;
+
+      case 'MESH_ROSTER':
+        this.peerMesh.syncRoster(msg.peers);
+        break;
+
+      case 'MESH_SIGNAL':
+        this.peerMesh.handleSignal(msg.fromId, msg.signal);
+        break;
+
+      case 'MESH_ROLE_UPDATE':
+        this.clientHelperForIds = [...msg.helperFor];
+        this.clientBridgedViaPeerId = msg.bridgedVia;
+        this.notifyListeners();
+        break;
+
       case 'WELCOME':
         break;
     }
@@ -2160,8 +3077,11 @@ export class MultiplayerManager {
   private applyClientPlayersState(
     players: readonly NetPlayerState[],
     ackedInputSeq = 0,
+    serverTimeMs: number = performance.now(),
+    scope: 'all' | 'self-only' | 'remote-only' = 'all',
   ): void {
-    const nextMap = new Map<string, NetPlayerState>();
+    const nextMap =
+      scope === 'all' ? new Map<string, NetPlayerState>() : new Map(this.clientPlayers);
     const seenRemoteIds = new Set<string>();
     const localParty =
       this.clientParties.find((p) => p.memberIds.includes(this.localPlayerId)) ??
@@ -2169,13 +3089,16 @@ export class MultiplayerManager {
 
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
-      nextMap.set(p.id, p);
-
       if (p.id === this.localPlayerId) {
-        // Reconcile local player against predicted position at `ackedInputSeq` to prevent rubber-banding
+        if (scope === 'remote-only') {
+          continue;
+        }
+        nextMap.set(p.id, p);
+
+        // Input-replay prediction reconciliation with smooth visual error bleed (zero snap!)
         const lp = this.deps.localPlayer;
-        let refX = lp.position.x;
-        let refY = lp.position.y;
+        let refX = lp.position.x + this.pendingReconcileX;
+        let refY = lp.position.y + this.pendingReconcileY;
         if (ackedInputSeq > 0 && this.clientPredHistory.length > 0) {
           while (
             this.clientPredHistory.length > 0 &&
@@ -2197,13 +3120,18 @@ export class MultiplayerManager {
         const errY = p.y - refY;
         const errSq = errX * errX + errY * errY;
 
-        if (!p.alive || errSq > 9) {
+        if (!p.alive || errSq > 12.25) {
+          // Teleport / respawn / huge desync: snap cleanly
           lp.setPosition(p.x, p.y);
+          this.pendingReconcileX = 0;
+          this.pendingReconcileY = 0;
           this.clientPredHistory.length = 0;
-        } else if (errSq > 0.0025) {
-          const corrX = errX * 0.25;
-          const corrY = errY * 0.25;
-          lp.setPosition(lp.position.x + corrX, lp.position.y + corrY);
+        } else if (errSq > 0.0036) {
+          // Bleed reconciliation error smoothly across frames (zero rubber-banding or snap!)
+          const corrX = errX * 0.45;
+          const corrY = errY * 0.45;
+          this.pendingReconcileX += corrX;
+          this.pendingReconcileY += corrY;
           for (let h = 0; h < this.clientPredHistory.length; h++) {
             this.clientPredHistory[h].x += corrX;
             this.clientPredHistory[h].y += corrY;
@@ -2214,11 +3142,18 @@ export class MultiplayerManager {
         lp.applyAuthoritativeHealth(p.hp, p.alive, p.hitFlash);
         if (wasDead && p.alive) {
           lp.setDefeatedVisual(false);
+          this.pendingReconcileX = 0;
+          this.pendingReconcileY = 0;
           this.deps.onForceRespawnReset?.();
         }
         continue;
       }
 
+      if (scope === 'self-only') {
+        continue;
+      }
+
+      nextMap.set(p.id, p);
       seenRemoteIds.add(p.id);
       const isPartyMember = Boolean(
         localParty && localParty.memberIds.includes(p.id),
@@ -2227,18 +3162,21 @@ export class MultiplayerManager {
 
       let visual = this.clientRemoteVisuals.get(p.id);
       if (!visual) {
-        visual = new RemotePlayerVisual(p);
+        visual = new RemotePlayerVisual(p, serverTimeMs);
         this.clientRemoteVisuals.set(p.id, visual);
         this.remotePlayersLayer.addChild(visual.player.view);
         this.remotePetalsLayer.addChild(visual.petalContainer);
       }
-      visual.applySnapshot(p, isPartyMember, isPartyLeader);
+      visual.applySnapshot(p, isPartyMember, isPartyLeader, serverTimeMs);
     }
 
-    for (const [id, visual] of this.clientRemoteVisuals) {
-      if (!seenRemoteIds.has(id)) {
-        visual.destroy();
-        this.clientRemoteVisuals.delete(id);
+    if (scope !== 'self-only') {
+      for (const [id, visual] of this.clientRemoteVisuals) {
+        if (!seenRemoteIds.has(id)) {
+          visual.destroy();
+          this.clientRemoteVisuals.delete(id);
+          nextMap.delete(id);
+        }
       }
     }
 
@@ -2398,6 +3336,9 @@ export class MultiplayerManager {
 
   private clearAllHostClients(): void {
     for (const client of this.hostClients.values()) {
+      client.rtcOverlay?.destroy();
+      client.rtcOverlay = null;
+      client.deltaHistory.clear();
       client.conn.close();
       if (client.player.view.parent) {
         client.player.view.parent.removeChild(client.player.view);
@@ -2409,13 +3350,19 @@ export class MultiplayerManager {
       client.petalSystem.destroy();
     }
     this.hostClients.clear();
+    this.hostTopologyPlanner.clear();
+    this.hostRoutingPlan = {
+      bridgeHelperByClient: new Map(),
+      clusterGroups: [],
+      helperTargetsByHelper: new Map(),
+    };
   }
 
   private teardownCurrentSession(notifyClientsOfClose: boolean): void {
     if (this.mode === 'host') {
       if (notifyClientsOfClose) {
         for (const client of this.hostClients.values()) {
-          client.conn.send({
+          this.sendHostControl(client, {
             type: 'REJECT',
             reason: 'closed',
             message: 'The host stopped the server.',
@@ -2432,6 +3379,10 @@ export class MultiplayerManager {
       this.hostTransferTokens.clear();
     }
 
+    this.clientRtcOverlay?.destroy();
+    this.clientRtcOverlay = null;
+    this.peerMesh.reset();
+
     if (this.clientConn) {
       const old = this.clientConn;
       this.clientConn = null;
@@ -2444,9 +3395,18 @@ export class MultiplayerManager {
     this.clientRemoteVisuals.clear();
     this.clientPlayers.clear();
     this.clientPlayerMeta.clear();
+    this.clientBinaryDecoder.clear();
+    this.clientClockSync.reset();
     this.clientPredHistory.length = 0;
+    this.recentClientInputs.length = 0;
+    this.pendingReconcileX = 0;
+    this.pendingReconcileY = 0;
     this.lastSentInputTuple = null;
+    this.clientLastSnapshotTick = 0;
+    this.clientLastSnapshotServerMs = 0;
     this.clientPingMs = null;
+    this.clientBridgedViaPeerId = null;
+    this.clientHelperForIds = [];
     this.clientParties = [];
     this.clientEnemies = [];
     this.clientLoot = [];
@@ -2526,6 +3486,24 @@ function areWireInputsEqual(
     }
   }
   return true;
+}
+
+/** Detects sharp state transitions (menu toggle, keyboard direction change, stop/start) for instant 0ms flush. */
+function isUrgentInputChange(
+  a: WireInputTuple | null,
+  b: WireInputTuple,
+): boolean {
+  if (!a) {
+    return true;
+  }
+  // flags (keyboardMovement / menuOpen) or keyboardDir or speedMultiplier changed
+  if (a[5] !== b[5] || a[3] !== b[3] || a[4] !== b[4] || a[6] !== b[6]) {
+    return true;
+  }
+  // Sharp cursor direction swing (> 0.65 world units jump)
+  const dx = b[1] - a[1];
+  const dy = b[2] - a[2];
+  return dx * dx + dy * dy > 65 * 65;
 }
 
 function delayMs(ms: number): Promise<void> {

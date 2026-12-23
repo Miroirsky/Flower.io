@@ -6,26 +6,76 @@ const LOCAL_NET_CHANNEL_NAME = 'flowerio-net-v1';
 const RELAY_TOPIC_PREFIX = 'flowerio/v1/r/';
 const RELAY_HEARTBEAT_INTERVAL_MS = 5000;
 const RELAY_STALE_TIMEOUT_MS = 18000;
+const RELAY_BINARY_MAGIC = 0xfd;
+
+const SHARED_TEXT_ENCODER = new TextEncoder();
+const SHARED_TEXT_DECODER = new TextDecoder();
+
+export const SHARED_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 const PEER_OPTIONS = {
   debug: 0,
   config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-    ],
+    iceServers: SHARED_ICE_SERVERS,
   },
 };
+
+function encodeRelayBinaryFrame(
+  from: string,
+  to: string,
+  payload: Uint8Array,
+): Uint8Array {
+  const fromBytes = SHARED_TEXT_ENCODER.encode(from);
+  const toBytes = SHARED_TEXT_ENCODER.encode(to);
+  const out = new Uint8Array(3 + fromBytes.length + toBytes.length + payload.length);
+  out[0] = RELAY_BINARY_MAGIC;
+  out[1] = fromBytes.length & 0xff;
+  out.set(fromBytes, 2);
+  const toOffset = 2 + fromBytes.length;
+  out[toOffset] = toBytes.length & 0xff;
+  out.set(toBytes, toOffset + 1);
+  out.set(payload, toOffset + 1 + toBytes.length);
+  return out;
+}
+
+function decodeRelayBinaryFrame(
+  raw: Uint8Array,
+): { readonly from: string; readonly to: string; readonly payload: Uint8Array } | null {
+  if (raw.length < 4 || raw[0] !== RELAY_BINARY_MAGIC) {
+    return null;
+  }
+  const fromLen = raw[1];
+  if (2 + fromLen + 1 > raw.length) {
+    return null;
+  }
+  const from = SHARED_TEXT_DECODER.decode(raw.subarray(2, 2 + fromLen));
+  const toLenOffset = 2 + fromLen;
+  const toLen = raw[toLenOffset];
+  const payloadOffset = toLenOffset + 1 + toLen;
+  if (payloadOffset > raw.length) {
+    return null;
+  }
+  const to = SHARED_TEXT_DECODER.decode(raw.subarray(toLenOffset + 1, payloadOffset));
+  const payload = raw.subarray(payloadOffset);
+  return { from, to, payload };
+}
 
 export interface NetConnection {
   readonly id: string;
   readonly kind: 'peerjs' | 'local' | 'relay';
   isOpen(): boolean;
+  hasFastChannel(): boolean;
+  getBufferedAmount(): number;
   send(msg: NetMessage): void;
+  sendFastBinary(data: Uint8Array): void;
   close(): void;
   onMessage(cb: (msg: NetMessage) => void): void;
+  onBinaryMessage(cb: (data: Uint8Array) => void): void;
   onClose(cb: () => void): void;
 }
 
@@ -66,6 +116,13 @@ type LocalEnvelope =
       readonly from: string;
       readonly to: string;
       readonly payload: NetMessage;
+    }
+  | {
+      readonly kind: 'LOCAL_BIN';
+      readonly joinCode: string;
+      readonly from: string;
+      readonly to: string;
+      readonly payload: Uint8Array;
     }
   | {
       readonly kind: 'LOCAL_CLOSE';
@@ -132,8 +189,10 @@ class PeerJsConnection implements NetConnection {
 
   private readonly conn: DataConnection;
   private readonly messageListeners = new Set<(msg: NetMessage) => void>();
+  private readonly binaryListeners = new Set<(data: Uint8Array) => void>();
   private readonly closeListeners = new Set<() => void>();
   private readonly pendingIncoming: NetMessage[] = [];
+  private readonly pendingIncomingBinary: Uint8Array[] = [];
   private readonly pendingOutgoing: NetMessage[] = [];
   private open: boolean;
   private closed = false;
@@ -161,7 +220,24 @@ class PeerJsConnection implements NetConnection {
 
     // Attach 'data' immediately (even before 'open') so initial HELLO packets are never missed
     conn.on('data', (raw: unknown) => {
-      if (this.closed || !raw || typeof raw !== 'object') {
+      if (this.closed || raw == null) {
+        return;
+      }
+      if (raw instanceof Uint8Array) {
+        this.dispatchBinary(raw);
+        return;
+      }
+      if (raw instanceof ArrayBuffer) {
+        this.dispatchBinary(new Uint8Array(raw));
+        return;
+      }
+      if (ArrayBuffer.isView(raw)) {
+        this.dispatchBinary(
+          new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+        );
+        return;
+      }
+      if (typeof raw !== 'object') {
         return;
       }
       const msg = raw as NetMessage;
@@ -186,6 +262,14 @@ class PeerJsConnection implements NetConnection {
     return !this.closed && (this.open || this.conn.open);
   }
 
+  public hasFastChannel(): boolean {
+    return false;
+  }
+
+  public getBufferedAmount(): number {
+    return this.conn.dataChannel ? this.conn.dataChannel.bufferedAmount : 0;
+  }
+
   public send(msg: NetMessage): void {
     if (this.closed) {
       return;
@@ -198,6 +282,17 @@ class PeerJsConnection implements NetConnection {
     }
     try {
       this.conn.send(msg);
+    } catch {
+      this.handleClosed();
+    }
+  }
+
+  public sendFastBinary(data: Uint8Array): void {
+    if (this.closed || !this.conn.open) {
+      return;
+    }
+    try {
+      this.conn.send(data);
     } catch {
       this.handleClosed();
     }
@@ -223,8 +318,28 @@ class PeerJsConnection implements NetConnection {
     }
   }
 
+  public onBinaryMessage(cb: (data: Uint8Array) => void): void {
+    this.binaryListeners.add(cb);
+    while (this.pendingIncomingBinary.length > 0 && !this.closed) {
+      const bin = this.pendingIncomingBinary.shift()!;
+      cb(bin);
+    }
+  }
+
   public onClose(cb: () => void): void {
     this.closeListeners.add(cb);
+  }
+
+  private dispatchBinary(data: Uint8Array): void {
+    if (this.binaryListeners.size === 0) {
+      if (this.pendingIncomingBinary.length < 16) {
+        this.pendingIncomingBinary.push(data);
+      }
+      return;
+    }
+    for (const listener of this.binaryListeners) {
+      listener(data);
+    }
   }
 
   private handleClosed(): void {
@@ -234,11 +349,13 @@ class PeerJsConnection implements NetConnection {
     this.closed = true;
     this.open = false;
     this.pendingIncoming.length = 0;
+    this.pendingIncomingBinary.length = 0;
     this.pendingOutgoing.length = 0;
     for (const listener of this.closeListeners) {
       listener();
     }
     this.messageListeners.clear();
+    this.binaryListeners.clear();
     this.closeListeners.clear();
   }
 }
@@ -252,6 +369,7 @@ class LocalBroadcastConnection implements NetConnection {
   private readonly localId: string;
   private readonly remoteId: string;
   private readonly messageListeners = new Set<(msg: NetMessage) => void>();
+  private readonly binaryListeners = new Set<(data: Uint8Array) => void>();
   private readonly closeListeners = new Set<() => void>();
   private readonly onDestroySelf?: () => void;
   private closed = false;
@@ -276,12 +394,29 @@ class LocalBroadcastConnection implements NetConnection {
     return !this.closed;
   }
 
+  public hasFastChannel(): boolean {
+    return true;
+  }
+
+  public getBufferedAmount(): number {
+    return 0;
+  }
+
   public deliverIncoming(msg: NetMessage): void {
     if (this.closed) {
       return;
     }
     for (const listener of this.messageListeners) {
       listener(msg);
+    }
+  }
+
+  public deliverIncomingBinary(data: Uint8Array): void {
+    if (this.closed) {
+      return;
+    }
+    for (const listener of this.binaryListeners) {
+      listener(data);
     }
   }
 
@@ -299,6 +434,24 @@ class LocalBroadcastConnection implements NetConnection {
       from: this.localId,
       to: this.remoteId,
       payload: msg,
+    };
+    try {
+      this.channel.postMessage(envelope);
+    } catch {
+      this.finalizeClose();
+    }
+  }
+
+  public sendFastBinary(data: Uint8Array): void {
+    if (this.closed) {
+      return;
+    }
+    const envelope: LocalEnvelope = {
+      kind: 'LOCAL_BIN',
+      joinCode: this.joinCode,
+      from: this.localId,
+      to: this.remoteId,
+      payload: data,
     };
     try {
       this.channel.postMessage(envelope);
@@ -329,6 +482,10 @@ class LocalBroadcastConnection implements NetConnection {
     this.messageListeners.add(cb);
   }
 
+  public onBinaryMessage(cb: (data: Uint8Array) => void): void {
+    this.binaryListeners.add(cb);
+  }
+
   public onClose(cb: () => void): void {
     this.closeListeners.add(cb);
   }
@@ -342,6 +499,7 @@ class LocalBroadcastConnection implements NetConnection {
       listener();
     }
     this.messageListeners.clear();
+    this.binaryListeners.clear();
     this.closeListeners.clear();
     this.onDestroySelf?.();
   }
@@ -356,8 +514,10 @@ class MqttRelayConnection implements NetConnection {
   private readonly localId: string;
   private readonly remoteId: string;
   private readonly messageListeners = new Set<(msg: NetMessage) => void>();
+  private readonly binaryListeners = new Set<(data: Uint8Array) => void>();
   private readonly closeListeners = new Set<() => void>();
   private readonly pendingIncoming: NetMessage[] = [];
+  private readonly pendingIncomingBinary: Uint8Array[] = [];
   private readonly onDestroySelf?: () => void;
   private lastActivityAt = Date.now();
   private closed = false;
@@ -382,6 +542,14 @@ class MqttRelayConnection implements NetConnection {
     return !this.closed && this.mqtt.isConnected();
   }
 
+  public hasFastChannel(): boolean {
+    return false;
+  }
+
+  public getBufferedAmount(): number {
+    return this.mqtt.getBufferedAmount();
+  }
+
   public getLastActivityAt(): number {
     return this.lastActivityAt;
   }
@@ -401,6 +569,22 @@ class MqttRelayConnection implements NetConnection {
     }
     for (const listener of this.messageListeners) {
       listener(msg);
+    }
+  }
+
+  public deliverIncomingBinary(data: Uint8Array): void {
+    if (this.closed) {
+      return;
+    }
+    this.lastActivityAt = Date.now();
+    if (this.binaryListeners.size === 0) {
+      if (this.pendingIncomingBinary.length < 16) {
+        this.pendingIncomingBinary.push(data);
+      }
+      return;
+    }
+    for (const listener of this.binaryListeners) {
+      listener(data);
     }
   }
 
@@ -433,6 +617,14 @@ class MqttRelayConnection implements NetConnection {
     this.mqtt.publish(this.targetTopic, JSON.stringify(env));
   }
 
+  public sendFastBinary(data: Uint8Array): void {
+    if (this.closed) {
+      return;
+    }
+    const frame = encodeRelayBinaryFrame(this.localId, this.remoteId, data);
+    this.mqtt.publishBinary(this.targetTopic, frame);
+  }
+
   public close(): void {
     if (this.closed) {
       return;
@@ -454,6 +646,14 @@ class MqttRelayConnection implements NetConnection {
     }
   }
 
+  public onBinaryMessage(cb: (data: Uint8Array) => void): void {
+    this.binaryListeners.add(cb);
+    while (this.pendingIncomingBinary.length > 0 && !this.closed) {
+      const bin = this.pendingIncomingBinary.shift()!;
+      cb(bin);
+    }
+  }
+
   public onClose(cb: () => void): void {
     this.closeListeners.add(cb);
   }
@@ -464,10 +664,12 @@ class MqttRelayConnection implements NetConnection {
     }
     this.closed = true;
     this.pendingIncoming.length = 0;
+    this.pendingIncomingBinary.length = 0;
     for (const listener of this.closeListeners) {
       listener();
     }
     this.messageListeners.clear();
+    this.binaryListeners.clear();
     this.closeListeners.clear();
     this.onDestroySelf?.();
   }
@@ -645,6 +847,12 @@ export class HostServerTransport {
         return;
       }
 
+      if (env.kind === 'LOCAL_BIN' && env.to === this.hostToken) {
+        const conn = this.localConnections.get(env.from);
+        conn?.deliverIncomingBinary(env.payload);
+        return;
+      }
+
       if (env.kind === 'LOCAL_CLOSE' && env.to === this.hostToken) {
         const conn = this.localConnections.get(env.from);
         conn?.deliverRemoteClose();
@@ -669,6 +877,16 @@ export class HostServerTransport {
         }
         this.relayReady = false;
         this.emitStatus();
+      },
+      onBinaryMessage: (topic, rawPayload) => {
+        if (this.destroyed || topic !== hostTopic) {
+          return;
+        }
+        const frame = decodeRelayBinaryFrame(rawPayload);
+        if (!frame || frame.to !== this.hostToken) {
+          return;
+        }
+        this.relayConnections.get(frame.from)?.deliverIncomingBinary(frame.payload);
       },
       onMessage: (topic, payload) => {
         if (this.destroyed || topic !== hostTopic || !payload) {
@@ -925,6 +1143,11 @@ function tryConnectLocal(
         return;
       }
 
+      if (conn && hostToken && env.kind === 'LOCAL_BIN' && env.to === clientId) {
+        conn.deliverIncomingBinary(env.payload);
+        return;
+      }
+
       if (
         conn &&
         hostToken &&
@@ -1098,7 +1321,7 @@ function startPeerJsAttempt(
       }
       dataConn = peer.connect(targetPeerId, {
         reliable: true,
-        serialization: 'json',
+        serialization: 'binary',
       });
 
       dataConn.on('open', () => {
@@ -1331,6 +1554,16 @@ function startSingleBrokerRelay(
         } else if (conn) {
           conn.deliverRemoteClose();
         }
+      },
+      onBinaryMessage: (topic, rawPayload) => {
+        if (topic !== clientTopic || !conn || !hostToken) {
+          return;
+        }
+        const frame = decodeRelayBinaryFrame(rawPayload);
+        if (!frame || frame.to !== clientId) {
+          return;
+        }
+        conn.deliverIncomingBinary(frame.payload);
       },
       onMessage: (topic, payload) => {
         if (topic !== clientTopic || !payload) {

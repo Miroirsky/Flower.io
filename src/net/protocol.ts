@@ -120,6 +120,8 @@ export interface NetPlayerState {
   readonly isHost: boolean;
   readonly orbitAngle: number;
   readonly petals: NetPetalState[];
+  /** False when spatially culled (distant off-screen player: position/hp synced for minimap/HUD only). */
+  readonly isDetailed?: boolean;
 }
 
 export interface NetEnemyState {
@@ -127,6 +129,8 @@ export interface NetEnemyState {
   readonly typeId: EnemyTypeId;
   readonly x: number;
   readonly y: number;
+  readonly vx?: number;
+  readonly vy?: number;
   readonly facingAngle: number;
   readonly hp: number;
   readonly maxHp: number;
@@ -262,6 +266,30 @@ export interface WireSnapshotPayload {
   readonly m?: WireSnapshotMeta;
 }
 
+export interface MeshPeerInfo {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface RtcSignalPayload {
+  readonly kind: 'offer' | 'answer' | 'ice';
+  readonly sdp?: string;
+  readonly candidate?: RTCIceCandidateInit;
+}
+
+export interface NetworkTelemetry {
+  readonly meshPeerCount: number;
+  readonly jitterMs: number | null;
+  readonly fastChannelActive: boolean;
+  readonly upgradingToP2P: boolean;
+  readonly bridgedViaPeerId: string | null;
+  readonly helperForwardCount: number;
+  readonly helperTargetCount: number;
+  readonly directPeerCount: number;
+  readonly relayPeerCount: number;
+  readonly effectiveTickHz: number;
+}
+
 export type ClientToHostMessage =
   | {
       readonly type: 'HELLO';
@@ -320,6 +348,20 @@ export type ClientToHostMessage =
   | {
       readonly type: 'PARTY_TRANSFER_REQUEST';
       readonly payload: PartyFollowTransferPayload;
+    }
+  | {
+      readonly type: 'RTC_SIGNAL';
+      readonly signal: RtcSignalPayload;
+    }
+  | {
+      readonly type: 'MESH_SIGNAL';
+      readonly targetId: string;
+      readonly signal: RtcSignalPayload;
+    }
+  | {
+      readonly type: 'MESH_LINK_REPORT';
+      /** List of [peerId, rttMs] for active direct WebRTC mesh links from this client. */
+      readonly links: readonly (readonly [string, number])[];
     };
 
 export type HostToClientMessage =
@@ -386,6 +428,26 @@ export type HostToClientMessage =
       readonly type: 'TOAST';
       readonly message: string;
       readonly tone: 'info' | 'success' | 'warn' | 'error';
+    }
+  | {
+      readonly type: 'RTC_SIGNAL';
+      readonly signal: RtcSignalPayload;
+    }
+  | {
+      readonly type: 'MESH_ROSTER';
+      readonly peers: readonly MeshPeerInfo[];
+    }
+  | {
+      readonly type: 'MESH_SIGNAL';
+      readonly fromId: string;
+      readonly signal: RtcSignalPayload;
+    }
+  | {
+      readonly type: 'MESH_ROLE_UPDATE';
+      /** Peer IDs this client is currently helping fan-out / bridge for. */
+      readonly helperFor: readonly string[];
+      /** If non-null, this client is currently receiving peer-bridged fast packets via this peer ID. */
+      readonly bridgedVia: string | null;
     };
 
 export type NetMessage = ClientToHostMessage | HostToClientMessage;

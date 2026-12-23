@@ -1,11 +1,15 @@
 import { Container } from 'pixi.js';
 import { Petal } from '../entities/Petal';
 import { Player } from '../entities/Player';
+import { GAME_CONFIG } from '../game/config';
 import type { InventoryItem } from '../systems/InventoryManager';
+import type { BinaryPeerPose } from './binaryCodec';
+import { TimedEntityInterpolator } from './InterpolationBuffer';
 import type { NetPetalState, NetPlayerState } from './protocol';
 
 const GEOMETRY_UNITS_PER_WORLD_UNIT = 100;
-const MAX_DEAD_RECKON_SEC = 0.12;
+const DIRECT_MESH_FRESH_MS = 220;
+const DIRECT_MESH_INTERP_DELAY_MS = 24;
 
 function normalizeAngleDelta(delta: number): number {
   let d = (delta + Math.PI) % (Math.PI * 2);
@@ -16,9 +20,11 @@ function normalizeAngleDelta(delta: number): number {
 }
 
 /**
- * Client-side visual representation of a remote player (their flower body, name tag,
- * party highlight, HP bar, and host-synced orbiting petals) with velocity-assisted
- * dead reckoning and smooth 60-144 FPS interpolation.
+ * Client-side visual representation of a remote player with:
+ * - Adaptive Hermite snapshot interpolation timeline (Host path)
+ * - Direct 1-hop WebRTC Mesh fast pose stream (cuts player-to-player latency in half!)
+ * - Spatial interest culling support (`isDetailed === false` for distant minimap-only peers)
+ * - Smooth 60-144 FPS petal orbit & regrowth extrapolation
  */
 export class RemotePlayerVisual {
   public readonly player: Player;
@@ -26,47 +32,100 @@ export class RemotePlayerVisual {
 
   private readonly petalsBySlot = new Map<number, Petal>();
   private readonly petalAnglesBySlot = new Map<number, number>();
-  private targetX: number;
-  private targetY: number;
-  private targetVx = 0;
-  private targetVy = 0;
+  private readonly petalSpawnProgBySlot = new Map<number, number>();
+  private readonly hostTimeline = new TimedEntityInterpolator();
+  private readonly meshTimeline = new TimedEntityInterpolator();
+
+  private hostTargetX: number;
+  private hostTargetY: number;
   private targetLookX = 0;
   private targetLookY = 0;
-  private sinceSnapshotSec = 0;
+  private lastMeshPoseLocalMs = 0;
+  private lastMeshSeq = 0;
   private latestPetals: readonly NetPetalState[] = [];
+  private isDetailed = true;
+  private localOrbitAngle = 0;
   private instanceSeq = 1;
 
-  constructor(initial: NetPlayerState) {
+  constructor(initial: NetPlayerState, serverTimeMs = performance.now()) {
     this.player = new Player(initial.x, initial.y);
     this.player.setDisplayName(initial.name);
     this.petalContainer = new Container();
-    this.targetX = initial.x;
-    this.targetY = initial.y;
-    this.targetVx = initial.vx;
-    this.targetVy = initial.vy;
+    this.hostTargetX = initial.x;
+    this.hostTargetY = initial.y;
     this.targetLookX = initial.lookX;
     this.targetLookY = initial.lookY;
-    this.applySnapshot(initial, false, false);
+    this.localOrbitAngle = initial.orbitAngle;
+    this.hostTimeline.reset(
+      serverTimeMs,
+      initial.x,
+      initial.y,
+      initial.vx,
+      initial.vy,
+      initial.orbitAngle,
+    );
+    this.applySnapshot(initial, false, false, serverTimeMs);
+  }
+
+  /**
+   * Feeds a direct 1-hop WebRTC Mesh pose packet straight from the remote player.
+   * Bypasses the Host tick hop for ultra-low-latency fluid motion while Host remains authoritative.
+   */
+  public applyDirectPeerPose(pose: BinaryPeerPose, localNowMs: number): void {
+    if (pose.seq <= this.lastMeshSeq && this.lastMeshSeq - pose.seq < 1000) {
+      return;
+    }
+    this.lastMeshSeq = pose.seq;
+    this.lastMeshPoseLocalMs = localNowMs;
+    this.targetLookX = pose.lookX;
+    this.targetLookY = pose.lookY;
+    this.meshTimeline.push(
+      localNowMs,
+      pose.x,
+      pose.y,
+      pose.vx,
+      pose.vy,
+      pose.orbitAngle,
+    );
   }
 
   public applySnapshot(
     state: NetPlayerState,
     isPartyMember: boolean,
     isPartyLeader: boolean,
+    serverTimeMs: number,
   ): void {
-    this.targetX = state.x;
-    this.targetY = state.y;
-    this.targetVx = state.vx;
-    this.targetVy = state.vy;
-    this.targetLookX = state.lookX;
-    this.targetLookY = state.lookY;
-    this.sinceSnapshotSec = 0;
-    this.latestPetals = state.petals;
+    this.hostTargetX = state.x;
+    this.hostTargetY = state.y;
+    this.isDetailed = state.isDetailed !== false;
+
+    this.hostTimeline.push(
+      serverTimeMs,
+      state.x,
+      state.y,
+      state.vx,
+      state.vy,
+      state.orbitAngle,
+    );
+
+    const meshFresh =
+      performance.now() - this.lastMeshPoseLocalMs <= DIRECT_MESH_FRESH_MS;
+    if (!meshFresh && this.isDetailed) {
+      this.targetLookX = state.lookX;
+      this.targetLookY = state.lookY;
+    }
 
     this.player.setDisplayName(state.name);
     this.player.setPartyHighlight(isPartyMember, isPartyLeader);
     this.player.applyAuthoritativeHealth(state.hp, state.alive, state.hitFlash);
     this.player.setDefeatedVisual(state.defeatedVisual || !state.alive);
+
+    if (!this.isDetailed) {
+      this.latestPetals = [];
+      return;
+    }
+
+    this.latestPetals = state.petals;
 
     // Reconcile petal sprite instances only when equipped loadout changes
     const seenSlots = new Set<number>();
@@ -79,6 +138,7 @@ export class RemotePlayerVisual {
         existing.item.petalId === pState.petalId &&
         existing.item.rarity === pState.rarity
       ) {
+        this.petalSpawnProgBySlot.set(pState.slotIndex, pState.spawnProgress);
         continue;
       }
       if (existing) {
@@ -93,6 +153,7 @@ export class RemotePlayerVisual {
       const nextPetal = new Petal(syntheticItem, true);
       this.petalsBySlot.set(pState.slotIndex, nextPetal);
       this.petalAnglesBySlot.set(pState.slotIndex, pState.facingAngle);
+      this.petalSpawnProgBySlot.set(pState.slotIndex, pState.spawnProgress);
       this.petalContainer.addChild(nextPetal.view);
     }
 
@@ -102,6 +163,7 @@ export class RemotePlayerVisual {
         petal.destroy();
         this.petalsBySlot.delete(slotIdx);
         this.petalAnglesBySlot.delete(slotIdx);
+        this.petalSpawnProgBySlot.delete(slotIdx);
       }
     }
   }
@@ -113,24 +175,50 @@ export class RemotePlayerVisual {
     centerY: number,
     pixelsPerWorldUnit: number,
     deltaTime: number,
+    renderServerTimeMs: number,
+    localNowMs: number,
   ): void {
     const dt = Math.max(deltaTime, 0);
-    const smooth = 1 - Math.exp(-18 * dt);
+    const smooth = 1 - Math.exp(-20 * dt);
 
-    // Velocity-assisted dead reckoning capped to MAX_DEAD_RECKON_SEC so sudden stops never overshoot
-    this.sinceSnapshotSec = Math.min(this.sinceSnapshotSec + dt, MAX_DEAD_RECKON_SEC);
-    const deadReckonX = this.targetX + this.targetVx * this.sinceSnapshotSec;
-    const deadReckonY = this.targetY + this.targetVy * this.sinceSnapshotSec;
+    const meshFresh =
+      this.lastMeshPoseLocalMs > 0 &&
+      localNowMs - this.lastMeshPoseLocalMs <= DIRECT_MESH_FRESH_MS;
+
+    const hostSample = this.hostTimeline.sample(renderServerTimeMs);
+    const meshSample = meshFresh
+      ? this.meshTimeline.sample(localNowMs - DIRECT_MESH_INTERP_DELAY_MS)
+      : null;
+
+    let desiredX = this.hostTargetX;
+    let desiredY = this.hostTargetY;
+
+    if (meshSample && hostSample) {
+      // Guard against mesh/host divergence (e.g. knockback/death): trust Host if diverged > 2.5 units
+      const divergeSq =
+        (meshSample.x - hostSample.x) ** 2 + (meshSample.y - hostSample.y) ** 2;
+      if (divergeSq <= 6.25 && this.player.isAlive()) {
+        desiredX = meshSample.x;
+        desiredY = meshSample.y;
+      } else {
+        desiredX = hostSample.x;
+        desiredY = hostSample.y;
+      }
+    } else if (hostSample) {
+      desiredX = hostSample.x;
+      desiredY = hostSample.y;
+    }
 
     const distSq =
-      (deadReckonX - this.player.position.x) ** 2 +
-      (deadReckonY - this.player.position.y) ** 2;
+      (desiredX - this.player.position.x) ** 2 +
+      (desiredY - this.player.position.y) ** 2;
     if (distSq > 25) {
-      this.player.position.x = deadReckonX;
-      this.player.position.y = deadReckonY;
+      this.player.position.x = desiredX;
+      this.player.position.y = desiredY;
     } else {
-      this.player.position.x += (deadReckonX - this.player.position.x) * smooth;
-      this.player.position.y += (deadReckonY - this.player.position.y) * smooth;
+      const posAlpha = 1 - Math.exp(-28 * dt);
+      this.player.position.x += (desiredX - this.player.position.x) * posAlpha;
+      this.player.position.y += (desiredY - this.player.position.y) * posAlpha;
     }
 
     const curLook = this.player.getLookOffset();
@@ -146,12 +234,20 @@ export class RemotePlayerVisual {
 
     this.player.syncVisuals(screenX, screenY, pixelsPerWorldUnit);
 
-    const showPetals = !this.player.isDefeatedVisual() && this.player.isAlive();
+    const showPetals =
+      this.isDetailed &&
+      !this.player.isDefeatedVisual() &&
+      this.player.isAlive();
     this.petalContainer.visible = showPetals;
 
     if (showPetals) {
-      const playerShiftX = this.player.position.x - this.targetX;
-      const playerShiftY = this.player.position.y - this.targetY;
+      this.localOrbitAngle =
+        (this.localOrbitAngle + GAME_CONFIG.petals.rotationSpeedRadPerSec * dt) %
+        (Math.PI * 2);
+
+      const playerShiftX = this.player.position.x - this.hostTargetX;
+      const playerShiftY = this.player.position.y - this.hostTargetY;
+      const spawnDuration = Math.max(0.05, GAME_CONFIG.petals.respawnPopDuration);
 
       for (let i = 0; i < this.latestPetals.length; i++) {
         const net = this.latestPetals[i];
@@ -160,18 +256,24 @@ export class RemotePlayerVisual {
           continue;
         }
 
-        // Track remote player's smoothed motion seamlessly with each petal
-        const desiredX = net.worldX + playerShiftX;
-        const desiredY = net.worldY + playerShiftY;
+        // Smoothly advance regrowth progress between Host snapshots
+        let prog = this.petalSpawnProgBySlot.get(net.slotIndex) ?? net.spawnProgress;
+        if (net.alive && prog < 1) {
+          prog = Math.min(1, prog + dt / spawnDuration);
+          this.petalSpawnProgBySlot.set(net.slotIndex, prog);
+        }
+
+        const desiredPetalX = net.worldX + playerShiftX;
+        const desiredPetalY = net.worldY + playerShiftY;
         const curX = petal.worldPosition.x;
         const curY = petal.worldPosition.y;
-        const pDistSq = (desiredX - curX) ** 2 + (desiredY - curY) ** 2;
+        const pDistSq = (desiredPetalX - curX) ** 2 + (desiredPetalY - curY) ** 2;
         if (pDistSq > 16 || (curX === 0 && curY === 0)) {
-          petal.setWorldPosition(desiredX, desiredY);
+          petal.setWorldPosition(desiredPetalX, desiredPetalY);
         } else {
           petal.setWorldPosition(
-            curX + (desiredX - curX) * smooth,
-            curY + (desiredY - curY) * smooth,
+            curX + (desiredPetalX - curX) * smooth,
+            curY + (desiredPetalY - curY) * smooth,
           );
         }
 
@@ -191,9 +293,9 @@ export class RemotePlayerVisual {
         );
         const scale =
           (pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT) *
-          Math.max(0, Math.min(1, net.spawnProgress));
+          Math.max(0, Math.min(1, prog));
         petal.view.scale.set(scale);
-        petal.view.visible = net.alive || net.spawnProgress > 0.001;
+        petal.view.visible = net.alive || prog > 0.001;
       }
     }
   }
@@ -215,6 +317,7 @@ export class RemotePlayerVisual {
     }
     this.petalsBySlot.clear();
     this.petalAnglesBySlot.clear();
+    this.petalSpawnProgBySlot.clear();
     if (this.petalContainer.parent) {
       this.petalContainer.parent.removeChild(this.petalContainer);
     }

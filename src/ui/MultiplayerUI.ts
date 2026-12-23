@@ -706,23 +706,60 @@ export class MultiplayerUI {
       return;
     }
     this.statusHud.hidden = false;
+    const tel = snap.telemetry;
     const roleTag = snap.mode === 'host' ? 'HOST' : 'ONLINE';
-    const connLabel =
-      snap.connectionKind === 'peerjs'
-        ? 'P2P'
-        : snap.connectionKind === 'relay'
-          ? 'Relay'
-          : snap.connectionKind === 'local'
-            ? 'Local'
-            : null;
-    const pingPart =
-      snap.mode === 'client' && snap.pingMs !== null
-        ? ` • ${snap.pingMs}ms${connLabel ? ` (${connLabel})` : ''}`
-        : snap.mode === 'client' && connLabel
-          ? ` • ${connLabel}`
-          : '';
+
+    let extraPart = '';
+    if (snap.mode === 'client') {
+      let connLabel: string | null = null;
+      if (snap.connectionKind === 'local') {
+        connLabel = 'Local';
+      } else if (tel.bridgedViaPeerId) {
+        connLabel = 'Mesh-Bridge';
+      } else if (tel.fastChannelActive) {
+        connLabel = tel.meshPeerCount > 0 ? `P2P UDP • Mesh ${tel.meshPeerCount}` : 'P2P UDP';
+      } else if (snap.connectionKind === 'peerjs') {
+        connLabel = tel.meshPeerCount > 0 ? `P2P • Mesh ${tel.meshPeerCount}` : 'P2P';
+      } else if (snap.connectionKind === 'relay') {
+        connLabel = tel.upgradingToP2P ? 'Relay ↑P2P' : 'Relay';
+      }
+
+      if (tel.helperTargetCount > 0 && connLabel) {
+        connLabel += ` • Boost +${tel.helperTargetCount}`;
+      }
+
+      const pingLabel =
+        snap.pingMs !== null
+          ? tel.jitterMs !== null && tel.jitterMs > 0
+            ? `${snap.pingMs}ms ±${tel.jitterMs}`
+            : `${snap.pingMs}ms`
+          : null;
+
+      if (pingLabel && connLabel) {
+        extraPart = ` • ${pingLabel} (${connLabel})`;
+      } else if (pingLabel) {
+        extraPart = ` • ${pingLabel}`;
+      } else if (connLabel) {
+        extraPart = ` • ${connLabel}`;
+      }
+    } else if (snap.mode === 'host') {
+      const parts: string[] = [];
+      if (tel.directPeerCount > 0) {
+        parts.push(`${tel.directPeerCount} P2P`);
+      }
+      if (tel.relayPeerCount > 0) {
+        parts.push(`${tel.relayPeerCount} Relay`);
+      }
+      if (tel.helperTargetCount > 0) {
+        parts.push(`Mesh Offload ${tel.helperTargetCount}`);
+      }
+      if (parts.length > 0) {
+        extraPart = ` • ${parts.join(' • ')}`;
+      }
+    }
+
     this.statusHudTitle.textContent = snap.serverInfo.serverName;
-    this.statusHudMeta.textContent = `${roleTag} • ${snap.serverInfo.playerCount}/${snap.serverInfo.playerLimit}${pingPart}`;
+    this.statusHudMeta.textContent = `${roleTag} • ${snap.serverInfo.playerCount}/${snap.serverInfo.playerLimit}${extraPart}`;
     if (!this.statusHudCopyBtn.dataset.copied) {
       this.statusHudCopyBtn.textContent = snap.serverInfo.joinCode;
     }

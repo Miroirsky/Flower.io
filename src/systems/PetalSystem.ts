@@ -65,6 +65,9 @@ export class PetalSystem {
   private orbitAngle = 0;
   private remoteInstanceSeq = 1;
   private hostCooldownOverrides: PetalSlotCooldownState[] | null = null;
+  private readonly clientSlotSpawnProgress = new Map<number, number>();
+  private readonly clientSlotCooldownRem = new Map<number, number>();
+  private lastHostPetalSnapshotId = -1;
 
   constructor(
     inventory: InventoryManager | null,
@@ -167,9 +170,14 @@ export class PetalSystem {
     centerY: number,
     pixelsPerWorldUnit: number,
     deltaTime: number,
+    snapshotTick = 0,
   ): void {
     const dt = Math.max(deltaTime, 0);
-    const { orbitRadius, rotationSpeedRadPerSec } = GAME_CONFIG.petals;
+    const { orbitRadius, rotationSpeedRadPerSec, respawnPopDuration } = GAME_CONFIG.petals;
+    const isFreshSnapshot = snapshotTick !== this.lastHostPetalSnapshotId;
+    if (isFreshSnapshot) {
+      this.lastHostPetalSnapshotId = snapshotTick;
+    }
 
     // Smoothly advance orbit angle locally at native FPS, reconciling gently toward host orbit
     this.orbitAngle =
@@ -201,7 +209,8 @@ export class PetalSystem {
 
     const count = equippedSlots.length;
     const angleStep = count > 0 ? (Math.PI * 2) / count : 0;
-    const smooth = 1 - Math.exp(-18 * dt);
+    const smooth = 1 - Math.exp(-22 * dt);
+    const invSpawnDur = respawnPopDuration > 0 ? 1 / respawnPopDuration : 10;
     const cooldownStates: PetalSlotCooldownState[] = new Array(this.slots.length);
 
     for (let i = 0; i < this.slots.length; i++) {
@@ -211,6 +220,8 @@ export class PetalSystem {
         if (petal) {
           petal.view.visible = false;
         }
+        this.clientSlotSpawnProgress.delete(i);
+        this.clientSlotCooldownRem.delete(i);
         cooldownStates[i] = {
           slotIndex: i,
           alive: true,
@@ -227,10 +238,23 @@ export class PetalSystem {
         ? petal.definition.offset
         : orbitRadius;
 
-      // Smoothly interpolate spawn progress so regrowth scales fluidly at 60+ FPS
-      const prevProg = petal.getTargetOffset().x; // reuse nothing; compute directly from host progress
-      void prevProg;
-      const progress = Math.max(0, Math.min(1, net.spawnProgress));
+      // Smoothly extrapolate spawnProgress & cooldownRemaining at 60-144 FPS between snapshots!
+      let progress = this.clientSlotSpawnProgress.get(slotIdx);
+      let cdRem = this.clientSlotCooldownRem.get(slotIdx);
+      if (isFreshSnapshot || progress === undefined || cdRem === undefined) {
+        progress = Math.max(0, Math.min(1, net.spawnProgress));
+        cdRem = Math.max(0, net.cooldownRemaining);
+      } else {
+        if (net.alive && progress < 1) {
+          progress = Math.min(1, progress + dt * invSpawnDur);
+        }
+        if (!net.alive && cdRem > 0) {
+          cdRem = Math.max(0, cdRem - dt);
+        }
+      }
+      this.clientSlotSpawnProgress.set(slotIdx, progress);
+      this.clientSlotCooldownRem.set(slotIdx, cdRem);
+
       const orbitWorldX =
         localPlayerX + Math.cos(slotAngle) * petalOrbitRadius * progress;
       const orbitWorldY =
@@ -239,9 +263,9 @@ export class PetalSystem {
       // Check if host petal has an active launch/homing offset (e.g. Daisy chasing an enemy)
       const hostSlotAngle = hostOrbitAngle + eqIdx * angleStep;
       const hostOrbitX =
-        hostPlayerX + Math.cos(hostSlotAngle) * petalOrbitRadius * progress;
+        hostPlayerX + Math.cos(hostSlotAngle) * petalOrbitRadius * net.spawnProgress;
       const hostOrbitY =
-        hostPlayerY + Math.sin(hostSlotAngle) * petalOrbitRadius * progress;
+        hostPlayerY + Math.sin(hostSlotAngle) * petalOrbitRadius * net.spawnProgress;
       const extraOffsetX = net.worldX - hostOrbitX;
       const extraOffsetY = net.worldY - hostOrbitY;
       const isLaunched =
@@ -285,7 +309,7 @@ export class PetalSystem {
       cooldownStates[slotIdx] = {
         slotIndex: slotIdx,
         alive: net.alive,
-        cooldownRemaining: net.cooldownRemaining,
+        cooldownRemaining: cdRem,
         cooldownTotal: net.cooldownTotal,
       };
     }
@@ -295,6 +319,9 @@ export class PetalSystem {
 
   public clearHostCooldownOverrides(): void {
     this.hostCooldownOverrides = null;
+    this.clientSlotSpawnProgress.clear();
+    this.clientSlotCooldownRem.clear();
+    this.lastHostPetalSnapshotId = -1;
   }
 
   public update(

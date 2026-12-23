@@ -1,4 +1,5 @@
 import type { PetalCollisionBox } from '../data/petals';
+import type { Enemy } from '../entities/Enemy';
 import type { EnemySystem } from './EnemySystem';
 import type { PetalSystem } from './PetalSystem';
 
@@ -40,11 +41,12 @@ function intersectsOrientedBoxCircle(
 }
 
 export class CombatSystem {
+  private readonly queryScratch: Enemy[] = [];
+
   /**
    * Resolves automatic contact damage between equipped orbiting petals and enemies.
-   * Uses each petal's configured oriented rectangular collision box.
-   * On contact, deals the petal's configured damage, destroys the petal (starting cooldown),
-   * and triggers enemy death + loot rolls if enemy HP reaches 0.
+   * Uses the EnemySystem spatial hash grid (O(nearby) instead of O(all map enemies))
+   * and each petal's configured oriented rectangular collision box.
    */
   public update(
     petalSystem: PetalSystem,
@@ -56,8 +58,7 @@ export class CombatSystem {
       return;
     }
 
-    const enemies = enemySystem.getEnemies();
-    if (enemies.length === 0) {
+    if (enemySystem.getEnemies().length === 0) {
       return;
     }
 
@@ -70,10 +71,20 @@ export class CombatSystem {
       const py = petal.worldPosition.y;
       const box = petal.definition.collisionBox;
       const boxAngle = petal.getCollisionBoxRotation();
+      const boxReach =
+        Math.hypot(Math.abs(box.offsetX) + box.width * 0.5, Math.abs(box.offsetY) + box.height * 0.5) +
+        0.5;
 
-      // Iterate backward safely in case enemy death removes from the enemies array
-      for (let i = enemies.length - 1; i >= 0; i--) {
-        const enemy = enemies[i];
+      const candidates = enemySystem.queryEnemiesInAABB(
+        px - boxReach,
+        py - boxReach,
+        px + boxReach,
+        py + boxReach,
+        this.queryScratch,
+      );
+
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const enemy = candidates[i];
         if (!enemy.isAlive()) {
           continue;
         }

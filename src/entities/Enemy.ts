@@ -9,6 +9,7 @@ import {
 } from '../data/map';
 import { RARITY_META } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
+import { TimedEntityInterpolator } from '../net/InterpolationBuffer';
 import { lerpColorNumber } from '../utils/color';
 import { clamp, type Vec2 } from '../utils/math';
 
@@ -71,6 +72,9 @@ export class Enemy {
   private stateTimer = 0;
   private hitFlashTimer = 0;
   private readonly knockbackVelocity: Vec2 = { x: 0, y: 0 };
+  public readonly velocity: Vec2 = { x: 0, y: 0 };
+  private netTimeline: TimedEntityInterpolator | null = null;
+  private lastNetSampleTime = -1;
 
   constructor(
     id: number,
@@ -179,7 +183,85 @@ export class Enemy {
     }
   }
 
-  /** Applies authoritative state from a multiplayer host snapshot (client rendering mode). */
+  /** Pushes a timestamped authoritative snapshot sample for Hermite timeline interpolation. */
+  public pushNetworkSample(
+    serverTimeMs: number,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    facingAngle: number,
+    hp: number,
+    radius: number,
+    hitFlash: number,
+  ): void {
+    if (!this.netTimeline) {
+      this.netTimeline = new TimedEntityInterpolator();
+      this.netTimeline.reset(serverTimeMs, x, y, vx, vy, facingAngle);
+      this.position.x = x;
+      this.position.y = y;
+      this.facingAngle = facingAngle;
+    } else if (serverTimeMs !== this.lastNetSampleTime) {
+      this.netTimeline.push(serverTimeMs, x, y, vx, vy, facingAngle);
+    }
+    this.lastNetSampleTime = serverTimeMs;
+    this.radius = radius;
+
+    const clampedHp = Math.max(0, Math.min(this.definition.maxHp, hp));
+    const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
+    this.hp = clampedHp;
+    this.alive = clampedHp > 0;
+    if (hpChanged) {
+      if (this.isChainSegment && this.hudContainer && this.hp < this.definition.maxHp) {
+        this.hudContainer.visible = true;
+      }
+      this.redrawHealthFill();
+    }
+
+    if (hitFlash > this.hitFlashTimer) {
+      this.hitFlashTimer = hitFlash;
+    }
+  }
+
+  /** Evaluates the enemy's Hermite interpolation timeline at `renderTimeMs` for 60-144 FPS fluidity. */
+  public stepNetworkInterpolation(renderTimeMs: number, deltaTime: number): void {
+    const dt = Math.max(deltaTime, 0);
+    if (this.netTimeline) {
+      const pose = this.netTimeline.sample(renderTimeMs);
+      if (pose) {
+        const distSq =
+          (pose.x - this.position.x) ** 2 + (pose.y - this.position.y) ** 2;
+        if (distSq > 25) {
+          this.position.x = pose.x;
+          this.position.y = pose.y;
+          this.facingAngle = pose.angle;
+        } else {
+          const alpha = 1 - Math.exp(-32 * dt);
+          this.position.x += (pose.x - this.position.x) * alpha;
+          this.position.y += (pose.y - this.position.y) * alpha;
+          this.facingAngle +=
+            normalizeAngleDelta(pose.angle - this.facingAngle) * alpha;
+        }
+      }
+    }
+
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    }
+    if (this.hitOverlay) {
+      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
+      this.hitOverlay.alpha =
+        flashDuration > 0 && this.hitFlashTimer > 0
+          ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
+          : 0;
+      this.hitOverlay.visible = this.hitFlashTimer > 0;
+    }
+    if (this.bodyContainer) {
+      this.bodyContainer.rotation = this.facingAngle;
+    }
+  }
+
+  /** Applies authoritative state from a multiplayer host snapshot (fallback non-timed path). */
   public applyNetworkState(
     x: number,
     y: number,
@@ -302,8 +384,13 @@ export class Enemy {
    */
   public update(deltaTime: number): void {
     if (!this.alive) {
+      this.velocity.x = 0;
+      this.velocity.y = 0;
       return;
     }
+
+    const prevX = this.position.x;
+    const prevY = this.position.y;
 
     if (!this.isChainSegment) {
       this.stateTimer -= deltaTime;
@@ -340,6 +427,14 @@ export class Enemy {
 
     if (this.isChainSegment && this.chainPrev && this.chainPrev.isAlive()) {
       this.followChainLeader();
+    }
+
+    if (deltaTime > 1e-4) {
+      const invDt = 1 / deltaTime;
+      const instVx = (this.position.x - prevX) * invDt;
+      const instVy = (this.position.y - prevY) * invDt;
+      this.velocity.x = this.velocity.x * 0.5 + instVx * 0.5;
+      this.velocity.y = this.velocity.y * 0.5 + instVy * 0.5;
     }
 
     if (this.bodyContainer) {
