@@ -1,7 +1,7 @@
 import { Container } from 'pixi.js';
 import { resolveCircleMapCollision } from '../data/map';
-import { PETAL_DEFINITIONS } from '../data/petals';
-import { RARITY_META } from '../data/rarities';
+import { PETAL_DEFINITIONS, type PetalTypeId } from '../data/petals';
+import { RARITY_META, type Rarity } from '../data/rarities';
 import type { LootDrop } from '../entities/LootDrop';
 import { Player } from '../entities/Player';
 import { GAME_CONFIG } from '../game/config';
@@ -113,6 +113,10 @@ export interface ToastNotification {
   readonly id: number;
   readonly message: string;
   readonly tone: 'info' | 'success' | 'warn' | 'error';
+  readonly petalIcon?: {
+    readonly petalId: PetalTypeId;
+    readonly rarity: Rarity;
+  };
 }
 
 export interface ServerPlayerSummary {
@@ -2043,6 +2047,7 @@ export class MultiplayerManager {
           this.emitToast(
             `+1 ${rarityLabel} ${petalName} (Party: ${collectorName})`,
             'success',
+            { petalId: drop.petalId, rarity: drop.rarity },
           );
         }
       } else {
@@ -2994,6 +2999,7 @@ export class MultiplayerManager {
           this.emitToast(
             `+1 ${rarityLabel} ${petalName} (Party: ${msg.collectorName})`,
             'success',
+            { petalId: msg.petalId, rarity: msg.rarity },
           );
         }
         break;
@@ -3457,11 +3463,13 @@ export class MultiplayerManager {
   private emitToast(
     message: string,
     tone: ToastNotification['tone'] = 'info',
+    petalIcon?: ToastNotification['petalIcon'],
   ): void {
     this.deps.onToast?.({
       id: this.toastSeq++,
       message,
       tone,
+      ...(petalIcon ? { petalIcon } : {}),
     });
   }
 

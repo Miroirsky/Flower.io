@@ -2843,6 +2843,9 @@ body.is-dragging-petal {
 }
 
 .mp-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 7px 12px;
   border-radius: 7px;
   border: 3.5px solid #1e1e1e;
@@ -2851,6 +2854,26 @@ body.is-dragging-petal {
   background-color: rgba(66, 76, 118, 0.92);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
   transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.mp-toast-with-icon {
+  padding: 5px 12px 5px 7px;
+}
+
+.mp-toast-petal-icon {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 3px solid #555555;
+  background-color: #777777;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mp-toast-text {
+  line-height: 1.2;
 }
 
 .mp-toast-success {

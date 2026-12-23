@@ -1,3 +1,4 @@
+import { RARITY_META } from '../data/rarities';
 import type {
   MultiplayerManager,
   MultiplayerUISnapshot,
@@ -11,7 +12,7 @@ import {
   MIN_PLAYER_LIMIT,
   normalizeJoinCode,
 } from '../net/protocol';
-import { createMultiplayerIconSvg } from './petalIcon';
+import { createMultiplayerIconSvg, createPetalIconSvg } from './petalIcon';
 
 export type MultiplayerTabId = 'servers' | 'host' | 'party';
 
@@ -607,7 +608,27 @@ export class MultiplayerUI {
   public showToast(toast: ToastNotification): void {
     const el = document.createElement('div');
     el.className = `mp-toast mp-toast-${toast.tone} outlined-text`;
-    el.textContent = toast.message;
+    if (toast.petalIcon) {
+      el.classList.add('mp-toast-with-icon');
+      const iconBadge = document.createElement('div');
+      iconBadge.className = 'mp-toast-petal-icon';
+      const rarityMeta = RARITY_META[toast.petalIcon.rarity];
+      if (rarityMeta) {
+        iconBadge.style.backgroundColor = rarityMeta.cardFill;
+        iconBadge.style.borderColor = rarityMeta.cardBorder;
+      }
+      iconBadge.appendChild(
+        createPetalIconSvg(toast.petalIcon.petalId, 21, toast.petalIcon.rarity),
+      );
+
+      const textEl = document.createElement('span');
+      textEl.className = 'mp-toast-text';
+      textEl.textContent = toast.message;
+
+      el.append(iconBadge, textEl);
+    } else {
+      el.textContent = toast.message;
+    }
     this.toastContainer.appendChild(el);
 
     while (this.toastContainer.children.length > 5) {
