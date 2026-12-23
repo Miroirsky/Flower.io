@@ -238,6 +238,14 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
       lines.push(`      offset: ${formatNum(e.segments.offset)},`);
       lines.push(`      size: ${formatNum(e.segments.size)},`);
       lines.push(`      eyeSize: ${formatNum(e.segments.eyeSize)},`);
+      if (e.segments.segmentTypeId) {
+        lines.push(`      segmentTypeId: '${escapeSingleQuotes(e.segments.segmentTypeId)}',`);
+      }
+      if (e.segments.firstSegmentTypeId) {
+        lines.push(
+          `      firstSegmentTypeId: '${escapeSingleQuotes(e.segments.firstSegmentTypeId)}',`,
+        );
+      }
       lines.push('    },');
     }
     if (e.isSegmentBody) {

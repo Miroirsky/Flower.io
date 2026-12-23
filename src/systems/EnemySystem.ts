@@ -1307,20 +1307,33 @@ export class EnemySystem {
       return;
     }
 
-    const segmentTypeId: EnemyTypeId = ENEMY_DEFINITIONS['caterpillar_segment']
-      ? 'caterpillar_segment'
-      : head.definition.id;
+    const defaultSegTypeId: EnemyTypeId =
+      (spec.segmentTypeId && ENEMY_DEFINITIONS[spec.segmentTypeId]
+        ? spec.segmentTypeId
+        : null) ??
+      (ENEMY_DEFINITIONS[`${head.definition.id}_segment`]
+        ? `${head.definition.id}_segment`
+        : null) ??
+      (ENEMY_DEFINITIONS['caterpillar_segment']
+        ? 'caterpillar_segment'
+        : head.definition.id);
+
+    const firstSegTypeId: EnemyTypeId =
+      spec.firstSegmentTypeId && ENEMY_DEFINITIONS[spec.firstSegmentTypeId]
+        ? spec.firstSegmentTypeId
+        : defaultSegTypeId;
 
     head.chainId = head.id;
     let prev = head;
     const angle = head.getFacingAngle();
 
     for (let i = 0; i < spec.count; i++) {
+      const segTypeId = i === 0 ? firstSegTypeId : defaultSegTypeId;
       const segX = prev.position.x - Math.cos(angle) * spec.offset;
       const segY = prev.position.y - Math.sin(angle) * spec.offset;
       const seg = new Enemy(
         this.nextEnemyId++,
-        segmentTypeId,
+        segTypeId,
         segX,
         segY,
         head.homeTileX,

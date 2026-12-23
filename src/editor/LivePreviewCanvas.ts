@@ -163,11 +163,25 @@ export class LivePreviewCanvas {
       this.disposables.push(enemy);
 
       if (def.segments) {
-        const segTypeId = ENEMY_DEFINITIONS['caterpillar_segment']
-          ? 'caterpillar_segment'
-          : scene.enemyId;
+        const defaultSegTypeId =
+          (def.segments.segmentTypeId && ENEMY_DEFINITIONS[def.segments.segmentTypeId]
+            ? def.segments.segmentTypeId
+            : null) ??
+          (ENEMY_DEFINITIONS[`${scene.enemyId}_segment`]
+            ? `${scene.enemyId}_segment`
+            : null) ??
+          (ENEMY_DEFINITIONS['caterpillar_segment']
+            ? 'caterpillar_segment'
+            : scene.enemyId);
+        const firstSegTypeId =
+          def.segments.firstSegmentTypeId &&
+          ENEMY_DEFINITIONS[def.segments.firstSegmentTypeId]
+            ? def.segments.firstSegmentTypeId
+            : defaultSegTypeId;
+
         const segments: Enemy[] = [];
         for (let i = 0; i < def.segments.count; i++) {
+          const segTypeId = i === 0 ? firstSegTypeId : defaultSegTypeId;
           const seg = new Enemy(100 + i, segTypeId, 0, 0);
           seg.isChainSegment = true;
           seg.radius = def.segments.size;

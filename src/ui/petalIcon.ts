@@ -1,4 +1,4 @@
-import type { EnemyDefinition } from '../data/enemies';
+import { ENEMY_DEFINITIONS, type EnemyDefinition } from '../data/enemies';
 import {
   PETAL_DEFINITIONS,
   type PetalIconTransform,
@@ -274,24 +274,35 @@ export function createEnemyIconSvg(
     const segR = Math.max(4, Math.min(12, r * (enemy.segments.size / Math.max(0.1, enemy.radius))));
     const segInnerR = Math.max(segR * (1 - outlineRatio), 1.5);
 
-    // Draw 3 trailing balls curving behind the head
+    // Draw 3 trailing balls curving behind the head (index 2 is right behind the head)
+    const firstSegDef = enemy.segments.firstSegmentTypeId
+      ? ENEMY_DEFINITIONS[enemy.segments.firstSegmentTypeId]
+      : undefined;
+    const bodySegDef = enemy.segments.segmentTypeId
+      ? ENEMY_DEFINITIONS[enemy.segments.segmentTypeId]
+      : undefined;
     const trailOffsets: readonly [number, number][] = [
       [-19, 6],
       [-11, 2],
       [-3, 0],
     ];
-    for (const [tx, ty] of trailOffsets) {
+    for (let idx = 0; idx < trailOffsets.length; idx++) {
+      const [tx, ty] = trailOffsets[idx];
+      const segDef = idx === trailOffsets.length - 1 ? firstSegDef ?? bodySegDef : bodySegDef;
+      const segOutline = segDef ? numberToHexCss(segDef.outlineColor) : outlineCss;
+      const segBody = segDef ? numberToHexCss(segDef.bodyColor) : bodyCss;
+
       const segOuter = document.createElementNS(SVG_NS, 'circle');
       segOuter.setAttribute('cx', String(tx));
       segOuter.setAttribute('cy', String(ty));
       segOuter.setAttribute('r', String(segR));
-      segOuter.setAttribute('fill', outlineCss);
+      segOuter.setAttribute('fill', segOutline);
 
       const segInner = document.createElementNS(SVG_NS, 'circle');
       segInner.setAttribute('cx', String(tx));
       segInner.setAttribute('cy', String(ty));
       segInner.setAttribute('r', String(segInnerR));
-      segInner.setAttribute('fill', bodyCss);
+      segInner.setAttribute('fill', segBody);
 
       g.append(segOuter, segInner);
     }

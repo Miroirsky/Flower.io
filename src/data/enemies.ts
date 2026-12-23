@@ -48,6 +48,10 @@ export interface EnemySegmentsSpec {
   readonly size: number;
   /** Radius of each round black eye on the head in world units. */
   readonly eyeSize: number;
+  /** Optional enemy type ID used for trailing body segments. */
+  readonly segmentTypeId?: EnemyTypeId;
+  /** Optional enemy type ID used specifically for the first segment right after the head (e.g. Worm darker collar). */
+  readonly firstSegmentTypeId?: EnemyTypeId;
 }
 
 export interface EditableEnemyConfig {
@@ -68,6 +72,8 @@ export interface EditableEnemyConfig {
     offset: number;
     size: number;
     eyeSize: number;
+    segmentTypeId?: EnemyTypeId;
+    firstSegmentTypeId?: EnemyTypeId;
   };
   /** When true, renders as a plain round segment ball without mandibles or eyes. */
   isSegmentBody?: boolean;
@@ -129,6 +135,12 @@ function buildEnemyDefinition(
         offset: Math.max(0.05, raw.segments.offset),
         size: Math.max(0.05, raw.segments.size),
         eyeSize: Math.max(0.01, raw.segments.eyeSize),
+        ...(raw.segments.segmentTypeId
+          ? { segmentTypeId: raw.segments.segmentTypeId }
+          : {}),
+        ...(raw.segments.firstSegmentTypeId
+          ? { firstSegmentTypeId: raw.segments.firstSegmentTypeId }
+          : {}),
       }
     : undefined;
 

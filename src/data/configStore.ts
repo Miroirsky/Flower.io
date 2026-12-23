@@ -153,7 +153,14 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
   for (const [id, raw] of Object.entries(ENEMIES)) {
     const rawExtended = raw as typeof raw & {
       abdomen?: { offsetFactor: number; radiusFactor: number };
-      segments?: { count: number; offset: number; size: number; eyeSize: number };
+      segments?: {
+        count: number;
+        offset: number;
+        size: number;
+        eyeSize: number;
+        segmentTypeId?: string;
+        firstSegmentTypeId?: string;
+      };
       isSegmentBody?: boolean;
     };
     enemies[id] = {
@@ -180,6 +187,12 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
               offset: rawExtended.segments.offset,
               size: rawExtended.segments.size,
               eyeSize: rawExtended.segments.eyeSize,
+              ...(rawExtended.segments.segmentTypeId
+                ? { segmentTypeId: rawExtended.segments.segmentTypeId }
+                : {}),
+              ...(rawExtended.segments.firstSegmentTypeId
+                ? { firstSegmentTypeId: rawExtended.segments.firstSegmentTypeId }
+                : {}),
             },
           }
         : {}),
@@ -494,6 +507,13 @@ export function sanitizeConfigSnapshot(
             offset: toFiniteNumber(rawSegments.offset, 0.62, 0.05, 5),
             size: toFiniteNumber(rawSegments.size, 0.46, 0.05, 4),
             eyeSize: toFiniteNumber(rawSegments.eyeSize, 0.09, 0.01, 1),
+            ...(typeof rawSegments.segmentTypeId === 'string' && rawSegments.segmentTypeId
+              ? { segmentTypeId: rawSegments.segmentTypeId }
+              : {}),
+            ...(typeof rawSegments.firstSegmentTypeId === 'string' &&
+            rawSegments.firstSegmentTypeId
+              ? { firstSegmentTypeId: rawSegments.firstSegmentTypeId }
+              : {}),
           }
         : undefined;
 
