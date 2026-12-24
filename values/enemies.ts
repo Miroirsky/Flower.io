@@ -1,8 +1,4 @@
 // Enemy spawning, despawning, health bar styling, and enemy definitions.
-// Enemy rarity is rolled randomly at spawn using RARITIES weights (Basic 1 -> Secret 750M),
-// scaling radius by 1.15^rank, maxHp by 2^rank, and dividing drop rarity weights by 1.5^rank.
-// Each enemy defines an independent list of `drops`: each petal rolls independently at `chance`,
-// and its dropped rarity is rolled from `minRarity` upward (weights divided by minRarity weight * 1.5^enemyRank).
 
 /** Seconds between each spawn attempt. */
 export const ENEMY_SPAWN_ATTEMPT_INTERVAL = 0.25;
@@ -47,9 +43,9 @@ export const ENEMIES = {
     idleDurationMin: 1,
     idleDurationMax: 2.6,
     drops: [
-      { petalId: 'daisy', chance: 0.35, minRarity: 'basic' },
-      { petalId: 'sunflower', chance: 0.28, minRarity: 'basic' },
-      { petalId: 'rose', chance: 0.22, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.2668, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.2668, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.2668, minRarity: 'basic' },
     ],
   },
   custom_ant: {
@@ -71,9 +67,9 @@ export const ENEMIES = {
     idleDurationMin: 1,
     idleDurationMax: 2.6,
     drops: [
-      { petalId: 'daisy', chance: 0.5, minRarity: 'basic' },
-      { petalId: 'sunflower', chance: 0.45, minRarity: 'basic' },
-      { petalId: 'rose', chance: 0.4, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.3284, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.3284, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.3284, minRarity: 'basic' },
     ],
   },
   worker_ant: {
@@ -95,9 +91,9 @@ export const ENEMIES = {
     idleDurationMin: 0.9,
     idleDurationMax: 2.2,
     drops: [
-      { petalId: 'sunflower', chance: 0.45, minRarity: 'common' },
-      { petalId: 'rose', chance: 0.4, minRarity: 'common' },
-      { petalId: 'daisy', chance: 0.55, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.3381, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.3381, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.3381, minRarity: 'basic' },
     ],
   },
   worm: {
@@ -123,9 +119,9 @@ export const ENEMIES = {
     idleDurationMin: 0.7,
     idleDurationMax: 1.8,
     drops: [
-      { petalId: 'daisy', chance: 0.5, minRarity: 'common' },
-      { petalId: 'sunflower', chance: 0.4, minRarity: 'common' },
-      { petalId: 'rose', chance: 0.35, minRarity: 'common' },
+      { petalId: 'daisy', chance: 0.2287, minRarity: 'common' },
+      { petalId: 'sunflower', chance: 0.2287, minRarity: 'common' },
+      { petalId: 'rose', chance: 0.2287, minRarity: 'common' },
     ],
   },
   worm_collar: {
@@ -144,9 +140,9 @@ export const ENEMIES = {
     idleDurationMin: 1,
     idleDurationMax: 2,
     drops: [
-      { petalId: 'daisy', chance: 0.35, minRarity: 'basic' },
-      { petalId: 'sunflower', chance: 0.35, minRarity: 'basic' },
-      { petalId: 'rose', chance: 0.3, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.2106, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.2106, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.2106, minRarity: 'basic' },
     ],
   },
   worm_segment: {
@@ -165,9 +161,9 @@ export const ENEMIES = {
     idleDurationMin: 1,
     idleDurationMax: 2,
     drops: [
-      { petalId: 'daisy', chance: 0.18, minRarity: 'basic' },
-      { petalId: 'sunflower', chance: 0.14, minRarity: 'basic' },
-      { petalId: 'rose', chance: 0.12, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.124, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.124, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.124, minRarity: 'basic' },
     ],
   },
   caterpillar: {
@@ -192,9 +188,9 @@ export const ENEMIES = {
     idleDurationMin: 0.6,
     idleDurationMax: 1.6,
     drops: [
-      { petalId: 'daisy', chance: 0.55, minRarity: 'uncommon' },
-      { petalId: 'sunflower', chance: 0.5, minRarity: 'uncommon' },
-      { petalId: 'rose', chance: 0.45, minRarity: 'uncommon' },
+      { petalId: 'daisy', chance: 0.3769, minRarity: 'common' },
+      { petalId: 'sunflower', chance: 0.3769, minRarity: 'common' },
+      { petalId: 'rose', chance: 0.3769, minRarity: 'common' },
     ],
   },
   caterpillar_segment: {
@@ -213,9 +209,9 @@ export const ENEMIES = {
     idleDurationMin: 1,
     idleDurationMax: 2,
     drops: [
-      { petalId: 'daisy', chance: 0.22, minRarity: 'basic' },
-      { petalId: 'sunflower', chance: 0.2, minRarity: 'basic' },
-      { petalId: 'rose', chance: 0.18, minRarity: 'basic' },
+      { petalId: 'daisy', chance: 0.1474, minRarity: 'basic' },
+      { petalId: 'sunflower', chance: 0.1474, minRarity: 'basic' },
+      { petalId: 'rose', chance: 0.1474, minRarity: 'basic' },
     ],
   },
 } as const;

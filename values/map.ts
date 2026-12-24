@@ -11,9 +11,9 @@ export const MAP_ENEMY_SPAWN_WEIGHTS = {
   custom_ant: 10,
   worker_ant: 10,
   worm: 6,
-  caterpillar: 2,
   worm_collar: 0,
   worm_segment: 0,
+  caterpillar: 2,
   caterpillar_segment: 0,
 } as const;
 

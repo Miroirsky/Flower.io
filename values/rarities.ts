@@ -1,21 +1,12 @@
-// Rarity system: order, spawn/drop odds weights (1 in W), damage multipliers,
-// crafting progression/chances, enemy rarity scaling, and colors shared across the entire game.
+// Rarity system: order, spawn/drop odds weights (1 in W), damage multipliers, crafting progression/chances, and colors shared across the entire game.
 
 export const DEFAULT_PETAL_RARITY = 'basic' as const;
 
-/**
- * Per-rank divisor applied to drop rarity weights when killed enemy has rarity rank > 0.
- * Effective divisor = ENEMY_RARITY_DROP_WEIGHT_DIVISOR ^ enemyRarityRank (e.g. Common = 1.5, Uncommon = 1.5^2).
- */
 export const ENEMY_RARITY_DROP_WEIGHT_DIVISOR = 2;
-
-/** Cumulative enemy size (radius) multiplier per rarity rank above Basic (1.15^rank). */
 export const ENEMY_RARITY_SIZE_MULTIPLIER = 1.15;
-
-/** Cumulative enemy max HP multiplier per rarity rank above Basic (2^rank). */
 export const ENEMY_RARITY_HP_MULTIPLIER = 2;
 
-/** Ascending rarity progression used for crafting upgrades, enemy spawns, and drop pools. */
+/** Ascending rarity progression used when crafting petals into the next tier. */
 export const RARITY_PROGRESSION = [
   'basic',
   'common',

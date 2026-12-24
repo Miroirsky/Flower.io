@@ -38,9 +38,9 @@ export const PETALS = {
     size: 3,
     collisionBox: {
       offsetX: 0,
-      offsetY: -0.172,
-      width: 0.266,
-      height: 0.523,
+      offsetY: -0.392,
+      width: 0.5,
+      height: 0.563,
     },
     icon: {
       size: 2.5,
@@ -63,10 +63,10 @@ export const PETALS = {
     offset: 0.75,
     size: 2,
     collisionBox: {
-      offsetX: 0,
-      offsetY: -0.19,
-      width: 0.214,
-      height: 0.448,
+      offsetX: -0.008,
+      offsetY: -0.298,
+      width: 0.297,
+      height: 0.385,
     },
     icon: {
       size: 2.35,
@@ -82,8 +82,8 @@ export const PETALS = {
   },
   daisy: {
     name: 'Daisy',
-    damage: 0.25,
-    cooldown: 0.75,
+    damage: 0.2,
+    cooldown: 1,
     radius: 0.125,
     rotation: 180,
     offset: 0.7,
