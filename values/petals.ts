@@ -82,8 +82,8 @@ export const PETALS = {
   },
   daisy: {
     name: 'Daisy',
-    damage: 0.2,
-    cooldown: 1,
+    damage: 0.25,
+    cooldown: 0.75,
     radius: 0.125,
     rotation: 180,
     offset: 0.7,
