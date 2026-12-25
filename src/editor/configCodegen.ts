@@ -194,7 +194,10 @@ export function generatePetalsTs(snapshot: GameConfigSnapshot): string {
 export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
   const sp = snapshot.spawning;
   const lines: string[] = [
-    '// Enemy spawning, despawning, health bar styling, and enemy definitions.',
+    '// Enemy spawning, despawning, health bar styling, reusable enemy designs, and enemy definitions.',
+    '',
+    "import type { EditableEnemyDesign } from '../src/data/enemyDesign';",
+    "import type { EditableEnemyConfig } from '../src/data/enemies';",
     '',
     '/** Seconds between each spawn attempt. */',
     `export const ENEMY_SPAWN_ATTEMPT_INTERVAL = ${formatNum(sp.spawnAttemptInterval)};`,
@@ -222,44 +225,20 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     `export const ENEMY_HP_BAR_FILL_COLOR = '${ENEMY_HP_BAR_FILL_COLOR}';`,
     `export const ENEMY_HP_BAR_BG_COLOR = '${ENEMY_HP_BAR_BG_COLOR}';`,
     '',
+    '/** Reusable visual & kinematic enemy designs (sizes in world units). */',
+    `export const ENEMY_DESIGNS: Record<string, EditableEnemyDesign> = ${JSON.stringify(snapshot.enemyDesigns, null, 2)};`,
+    '',
     '/** All enemy definitions (base stats at Basic rarity; actual rarity is rolled randomly on spawn). */',
-    'export const ENEMIES = {',
+    'export const ENEMIES: Record<string, EditableEnemyConfig> = {',
   ];
 
   for (const [id, e] of Object.entries(snapshot.enemies)) {
     lines.push(`  ${formatKey(id)}: {`);
     lines.push(`    name: '${escapeSingleQuotes(e.name)}',`);
     lines.push(`    maxHp: ${formatNum(e.maxHp)},`);
-    lines.push(`    radius: ${formatNum(e.radius)},`);
-    lines.push(`    bodyColor: '${escapeSingleQuotes(e.bodyColor)}',`);
-    lines.push(`    outlineColor: '${escapeSingleQuotes(e.outlineColor)}',`);
-    lines.push(`    outlineWidth: ${formatNum(e.outlineWidth)},`);
-    lines.push(`    mandibleColor: '${escapeSingleQuotes(e.mandibleColor)}',`);
-    if (e.abdomen) {
-      lines.push('    abdomen: {');
-      lines.push(`      offsetFactor: ${formatNum(e.abdomen.offsetFactor)},`);
-      lines.push(`      radiusFactor: ${formatNum(e.abdomen.radiusFactor)},`);
-      lines.push('    },');
-    }
-    if (e.segments) {
-      lines.push('    segments: {');
-      lines.push(`      count: ${Math.round(e.segments.count)},`);
-      lines.push(`      offset: ${formatNum(e.segments.offset)},`);
-      lines.push(`      size: ${formatNum(e.segments.size)},`);
-      lines.push(`      eyeSize: ${formatNum(e.segments.eyeSize)},`);
-      if (e.segments.segmentTypeId) {
-        lines.push(`      segmentTypeId: '${escapeSingleQuotes(e.segments.segmentTypeId)}',`);
-      }
-      if (e.segments.firstSegmentTypeId) {
-        lines.push(
-          `      firstSegmentTypeId: '${escapeSingleQuotes(e.segments.firstSegmentTypeId)}',`,
-        );
-      }
-      lines.push('    },');
-    }
-    if (e.isSegmentBody) {
-      lines.push('    isSegmentBody: true,');
-    }
+    lines.push(
+      `    designIds: [${e.designIds.map((d) => `'${escapeSingleQuotes(d)}'`).join(', ')}],`,
+    );
     lines.push(`    wanderSpeedMin: ${formatNum(e.wanderSpeedMin)},`);
     lines.push(`    wanderSpeedMax: ${formatNum(e.wanderSpeedMax)},`);
     lines.push(`    wanderDurationMin: ${formatNum(e.wanderDurationMin)},`);
@@ -276,7 +255,7 @@ export function generateEnemiesTs(snapshot: GameConfigSnapshot): string {
     lines.push('  },');
   }
 
-  lines.push('} as const;', '');
+  lines.push('};', '');
   return lines.join('\n');
 }
 
@@ -290,7 +269,7 @@ export function generateMapTs(snapshot: GameConfigSnapshot): string {
     `export const MAP_GRID_SIZE = ${MAP_GRID_SIZE};`,
     `export const MAP_TILE_SIZE = ${MAP_TILE_SIZE};`,
     '',
-    'export const MAP_ENEMY_SPAWN_WEIGHTS = {',
+    'export const MAP_ENEMY_SPAWN_WEIGHTS: Record<string, number> = {',
   ];
 
   for (const id of Object.keys(snapshot.enemies)) {
@@ -298,7 +277,7 @@ export function generateMapTs(snapshot: GameConfigSnapshot): string {
     lines.push(`  ${formatKey(id)}: ${formatNum(w)},`);
   }
 
-  lines.push('} as const;', '');
+  lines.push('};', '');
   lines.push(
     '/**',
     ' * 64x64 map layout encoded as 64 rows of 64 characters:',

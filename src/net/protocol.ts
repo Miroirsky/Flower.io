@@ -133,6 +133,7 @@ export interface NetPlayerState {
 export interface NetEnemyState {
   readonly id: number;
   readonly typeId: EnemyTypeId;
+  readonly designId?: string;
   readonly rarity?: Rarity;
   readonly x: number;
   readonly y: number;

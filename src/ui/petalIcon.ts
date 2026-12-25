@@ -1,4 +1,6 @@
-import { ENEMY_DEFINITIONS, type EnemyDefinition } from '../data/enemies';
+import { getPrimaryDesignForEnemy, type EnemyDefinition } from '../data/enemies';
+import type { EditableEnemyDesign } from '../data/enemyDesign';
+import { getElementDescriptor } from '../data/enemyDesignRegistry';
 import {
   PETAL_DEFINITIONS,
   type PetalIconTransform,
@@ -11,10 +13,6 @@ import {
 } from '../rendering/petalSprites';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function numberToHexCss(num: number): string {
-  return `#${(num & 0xffffff).toString(16).padStart(6, '0')}`;
-}
 
 /**
  * Creates a sprite-based icon for a petal card, HUD slot, tooltip, or drop list,
@@ -225,182 +223,69 @@ export function createMultiplayerIconSvg(): SVGSVGElement {
   return svg;
 }
 
-/** Creates a miniature top-down SVG icon matching an enemy's body, mandibles, and optional abdomen. */
-export function createEnemyIconSvg(
-  enemy: EnemyDefinition,
-  sizePx = 34,
+/** Creates a crisp miniature SVG preview for any reusable EnemyDesign. */
+export function createEnemyDesignSvg(
+  design: EditableEnemyDesign,
+  sizePx = 36,
 ): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 64 64');
   svg.setAttribute('width', String(sizePx));
   svg.setAttribute('height', String(sizePx));
   svg.setAttribute('aria-hidden', 'true');
 
-  const bodyCss = numberToHexCss(enemy.bodyColor);
-  const outlineCss = numberToHexCss(enemy.outlineColor);
-  const mandibleCss = numberToHexCss(enemy.mandibleColor);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const el of design.elements) {
+    if (el.visible === false) continue;
+    const b = getElementDescriptor(el.kind).getBounds(el);
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+    svg.setAttribute('viewBox', '-1 -1 2 2');
+    const placeholder = document.createElementNS(SVG_NS, 'circle');
+    placeholder.setAttribute('cx', '0');
+    placeholder.setAttribute('cy', '0');
+    placeholder.setAttribute('r', '0.5');
+    placeholder.setAttribute('fill', '#6f7d8c');
+    placeholder.setAttribute('stroke', '#3d4752');
+    placeholder.setAttribute('stroke-width', '0.12');
+    svg.appendChild(placeholder);
+    return svg;
+  }
+
+  const w = Math.max(0.4, maxX - minX);
+  const h = Math.max(0.4, maxY - minY);
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const span = Math.max(w, h) * 1.24;
+  svg.setAttribute(
+    'viewBox',
+    `${cx - span * 0.5} ${cy - span * 0.5} ${span} ${span}`,
+  );
 
   const g = document.createElementNS(SVG_NS, 'g');
-  g.setAttribute('transform', 'translate(32 32) rotate(-28)');
+  g.setAttribute('transform', `rotate(-22 ${cx} ${cy})`);
 
-  if (enemy.isSegmentBody) {
-    const r = 15.5;
-    const outlineRatio =
-      enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.25;
-    const innerR = Math.max(r * (1 - outlineRatio), 2);
-
-    const outer = document.createElementNS(SVG_NS, 'circle');
-    outer.setAttribute('cx', '0');
-    outer.setAttribute('cy', '0');
-    outer.setAttribute('r', String(r));
-    outer.setAttribute('fill', outlineCss);
-
-    const inner = document.createElementNS(SVG_NS, 'circle');
-    inner.setAttribute('cx', '0');
-    inner.setAttribute('cy', '0');
-    inner.setAttribute('r', String(innerR));
-    inner.setAttribute('fill', bodyCss);
-
-    g.append(outer, inner);
-    svg.appendChild(g);
-    return svg;
+  for (const el of design.elements) {
+    if (el.visible === false) continue;
+    getElementDescriptor(el.kind).appendSvg(g, el);
   }
 
-  if (enemy.segments) {
-    const r = 11;
-    const outlineRatio =
-      enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.25;
-    const innerR = Math.max(r * (1 - outlineRatio), 2);
-    const segR = Math.max(4, Math.min(12, r * (enemy.segments.size / Math.max(0.1, enemy.radius))));
-    const segInnerR = Math.max(segR * (1 - outlineRatio), 1.5);
-
-    // Draw 3 trailing balls curving behind the head (index 2 is right behind the head)
-    const firstSegDef = enemy.segments.firstSegmentTypeId
-      ? ENEMY_DEFINITIONS[enemy.segments.firstSegmentTypeId]
-      : undefined;
-    const bodySegDef = enemy.segments.segmentTypeId
-      ? ENEMY_DEFINITIONS[enemy.segments.segmentTypeId]
-      : undefined;
-    const trailOffsets: readonly [number, number][] = [
-      [-19, 6],
-      [-11, 2],
-      [-3, 0],
-    ];
-    for (let idx = 0; idx < trailOffsets.length; idx++) {
-      const [tx, ty] = trailOffsets[idx];
-      const segDef = idx === trailOffsets.length - 1 ? firstSegDef ?? bodySegDef : bodySegDef;
-      const segOutline = segDef ? numberToHexCss(segDef.outlineColor) : outlineCss;
-      const segBody = segDef ? numberToHexCss(segDef.bodyColor) : bodyCss;
-
-      const segOuter = document.createElementNS(SVG_NS, 'circle');
-      segOuter.setAttribute('cx', String(tx));
-      segOuter.setAttribute('cy', String(ty));
-      segOuter.setAttribute('r', String(segR));
-      segOuter.setAttribute('fill', segOutline);
-
-      const segInner = document.createElementNS(SVG_NS, 'circle');
-      segInner.setAttribute('cx', String(tx));
-      segInner.setAttribute('cy', String(ty));
-      segInner.setAttribute('r', String(segInnerR));
-      segInner.setAttribute('fill', segBody);
-
-      g.append(segOuter, segInner);
-    }
-
-    // Head with two black round eyes
-    const headX = 10;
-    const headOuter = document.createElementNS(SVG_NS, 'circle');
-    headOuter.setAttribute('cx', String(headX));
-    headOuter.setAttribute('cy', '0');
-    headOuter.setAttribute('r', String(r));
-    headOuter.setAttribute('fill', outlineCss);
-
-    const headInner = document.createElementNS(SVG_NS, 'circle');
-    headInner.setAttribute('cx', String(headX));
-    headInner.setAttribute('cy', '0');
-    headInner.setAttribute('r', String(innerR));
-    headInner.setAttribute('fill', bodyCss);
-
-    const eyeR = Math.max(1.5, Math.min(4, (enemy.segments.eyeSize / Math.max(0.1, enemy.radius)) * r));
-    const eye1 = document.createElementNS(SVG_NS, 'circle');
-    eye1.setAttribute('cx', String(headX + r * 0.34));
-    eye1.setAttribute('cy', String(-r * 0.34));
-    eye1.setAttribute('r', String(eyeR));
-    eye1.setAttribute('fill', '#1e1e1e');
-
-    const eye2 = document.createElementNS(SVG_NS, 'circle');
-    eye2.setAttribute('cx', String(headX + r * 0.34));
-    eye2.setAttribute('cy', String(r * 0.34));
-    eye2.setAttribute('r', String(eyeR));
-    eye2.setAttribute('fill', '#1e1e1e');
-
-    g.append(headOuter, headInner, eye1, eye2);
-    svg.appendChild(g);
-    return svg;
-  }
-
-  const r = enemy.abdomen ? 12.5 : 15.5;
-  const outlineRatio =
-    enemy.radius > 0 ? Math.min(0.42, enemy.outlineWidth / enemy.radius) : 0.28;
-  const innerR = Math.max(r * (1 - outlineRatio), 2);
-  const frontX = enemy.abdomen ? r * 0.25 : 0;
-
-  // Mandibles
-  const m1 = document.createElementNS(SVG_NS, 'line');
-  m1.setAttribute('x1', String(frontX + r * 0.45));
-  m1.setAttribute('y1', String(-r * 0.34));
-  m1.setAttribute('x2', String(frontX + r * 1.24));
-  m1.setAttribute('y2', String(-r * 0.25));
-  m1.setAttribute('stroke', mandibleCss);
-  m1.setAttribute('stroke-width', String(r * 0.34));
-  m1.setAttribute('stroke-linecap', 'round');
-
-  const m2 = document.createElementNS(SVG_NS, 'line');
-  m2.setAttribute('x1', String(frontX + r * 0.45));
-  m2.setAttribute('y1', String(r * 0.34));
-  m2.setAttribute('x2', String(frontX + r * 1.24));
-  m2.setAttribute('y2', String(r * 0.25));
-  m2.setAttribute('stroke', mandibleCss);
-  m2.setAttribute('stroke-width', String(r * 0.34));
-  m2.setAttribute('stroke-linecap', 'round');
-
-  g.append(m1, m2);
-
-  // Optional rear abdomen
-  if (enemy.abdomen) {
-    const abR = Math.min(18, r * enemy.abdomen.radiusFactor);
-    const abInnerR = Math.max(abR * (1 - outlineRatio * 0.85), 2);
-    const abX = frontX - r * Math.min(1.35, enemy.abdomen.offsetFactor);
-
-    const abOuter = document.createElementNS(SVG_NS, 'circle');
-    abOuter.setAttribute('cx', String(abX));
-    abOuter.setAttribute('cy', '0');
-    abOuter.setAttribute('r', String(abR));
-    abOuter.setAttribute('fill', outlineCss);
-
-    const abInner = document.createElementNS(SVG_NS, 'circle');
-    abInner.setAttribute('cx', String(abX));
-    abInner.setAttribute('cy', '0');
-    abInner.setAttribute('r', String(abInnerR));
-    abInner.setAttribute('fill', bodyCss);
-
-    g.append(abOuter, abInner);
-  }
-
-  // Main body
-  const mainOuter = document.createElementNS(SVG_NS, 'circle');
-  mainOuter.setAttribute('cx', String(frontX));
-  mainOuter.setAttribute('cy', '0');
-  mainOuter.setAttribute('r', String(r));
-  mainOuter.setAttribute('fill', outlineCss);
-
-  const mainInner = document.createElementNS(SVG_NS, 'circle');
-  mainInner.setAttribute('cx', String(frontX));
-  mainInner.setAttribute('cy', '0');
-  mainInner.setAttribute('r', String(innerR));
-  mainInner.setAttribute('fill', bodyCss);
-
-  g.append(mainOuter, mainInner);
   svg.appendChild(g);
   return svg;
+}
+
+/** Creates a miniature top-down SVG icon matching an enemy's primary design. */
+export function createEnemyIconSvg(
+  enemy: EnemyDefinition,
+  sizePx = 34,
+): SVGSVGElement {
+  return createEnemyDesignSvg(getPrimaryDesignForEnemy(enemy), sizePx);
 }

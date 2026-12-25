@@ -2,12 +2,18 @@ import {
   configStore,
   type GameConfigSnapshot,
 } from '../data/configStore';
+import {
+  cloneEditableEnemyDesign,
+  createStarterEnemyDesign,
+  getDesignBalls,
+} from '../data/enemyDesign';
 import { computePetalDamage, computePetalDps } from '../data/petals';
 import {
   formatCraftSuccessChance,
   formatRarityWeight,
 } from '../data/rarities';
 import type { GameEditorContext } from '../game/Game';
+import { createEnemyDesignSvg } from '../ui/petalIcon';
 import {
   commitDraftConfiguration,
   detectSaveCapabilities,
@@ -24,6 +30,7 @@ import {
   createTextField,
   generateUniqueId,
 } from './editorHelpers';
+import { EnemyDesignEditorModal } from './EnemyDesignEditorModal';
 import { ExportModal } from './ExportModal';
 import { LivePreviewCanvas } from './LivePreviewCanvas';
 import { MapEditorWidget } from './MapEditorWidget';
@@ -74,6 +81,7 @@ export class CreativeModeUI {
 
   private readonly livePreview: LivePreviewCanvas;
   private readonly exportModal: ExportModal;
+  private readonly designEditorModal: EnemyDesignEditorModal;
   private mapEditorWidget: MapEditorWidget | null = null;
   private petalCollisionEditor: PetalCollisionEditorWidget | null = null;
   private readonly overviewDropPreviews: RewardTablePreview[] = [];
@@ -247,6 +255,8 @@ export class CreativeModeUI {
       this.showFeedback('Imported JSON into Draft (not saved yet).');
     });
 
+    this.designEditorModal = new EnemyDesignEditorModal(this.ctx.hudLayer);
+
     this.ensureSelectionsValid();
     this.selectTab('admin');
     this.syncDraftStatus();
@@ -313,6 +323,7 @@ export class CreativeModeUI {
     this.clearTableDropPreviews();
     this.livePreview.destroy();
     this.exportModal.destroy();
+    this.designEditorModal.destroy();
     this.toggleButton.removeEventListener('click', this.handleToggleClick);
     this.closeButton.removeEventListener('click', this.handleCloseClick);
     this.saveButton.removeEventListener('click', this.handleSaveClick);
@@ -453,19 +464,24 @@ export class CreativeModeUI {
         const enemy = draft.enemies[this.selectedEnemyId];
         this.previewCaption.textContent = enemy
           ? `${enemy.name} • ${enemy.maxHp} HP`
-          : 'Enemy Preview';
+          : 'Aucun ennemi sélectionné';
         if (enemy) {
           const stats = document.createElement('div');
           stats.className = 'editor-preview-stat outlined-text';
-          stats.textContent = `Base Radius ${enemy.radius} • ${enemy.drops.length} independent drops • Random Rarity`;
+          stats.textContent = `${enemy.designIds.length} design(s) • ${enemy.drops.length} drop(s) • Rareté aléatoire`;
           const spawnTestBtn = document.createElement('button');
           spawnTestBtn.type = 'button';
           spawnTestBtn.className = 'editor-btn editor-btn-sm outlined-text';
-          spawnTestBtn.textContent = 'Spawn Nearby (Random Rarity)';
+          spawnTestBtn.textContent = 'Faire apparaître près du joueur';
           spawnTestBtn.addEventListener('click', () =>
             this.spawnEnemyNearPlayer(this.selectedEnemyId),
           );
           this.previewExtra.append(stats, spawnTestBtn);
+        } else {
+          const emptyNote = document.createElement('div');
+          emptyNote.className = 'editor-preview-stat outlined-text';
+          emptyNote.textContent = 'Créez un ennemi puis ajoutez-lui un ou plusieurs designs.';
+          this.previewExtra.appendChild(emptyNote);
         }
         break;
       }
@@ -743,19 +759,27 @@ export class CreativeModeUI {
     testCard.className = 'editor-card';
     testCard.appendChild(createSectionTitle('Sandbox Testing'));
 
-    testCard.appendChild(
-      createSelectField({
-        label: 'Enemy to Spawn',
-        value: this.adminSpawnEnemyId,
-        choices: Object.entries(draft.enemies).map(([id, e]) => ({
-          value: id,
-          label: `${e.name} (${e.maxHp} HP)`,
-        })),
-        onChange: (val) => {
-          this.adminSpawnEnemyId = val;
-        },
-      }),
-    );
+    const enemyEntries = Object.entries(draft.enemies);
+    if (enemyEntries.length === 0) {
+      const noEnemiesMsg = document.createElement('div');
+      noEnemiesMsg.className = 'editor-empty-msg outlined-text';
+      noEnemiesMsg.textContent = 'Aucun ennemi créé — allez dans l’onglet Enemies pour en créer un.';
+      testCard.appendChild(noEnemiesMsg);
+    } else {
+      testCard.appendChild(
+        createSelectField({
+          label: 'Enemy to Spawn',
+          value: this.adminSpawnEnemyId,
+          choices: enemyEntries.map(([id, e]) => ({
+            value: id,
+            label: `${e.name} (${e.maxHp} HP)`,
+          })),
+          onChange: (val) => {
+            this.adminSpawnEnemyId = val;
+          },
+        }),
+      );
+    }
 
     const testBtns = document.createElement('div');
     testBtns.className = 'editor-btn-row';
@@ -764,6 +788,7 @@ export class CreativeModeUI {
     spawnBtn.type = 'button';
     spawnBtn.className = 'editor-btn editor-btn-accent outlined-text';
     spawnBtn.textContent = 'Spawn Nearby';
+    spawnBtn.disabled = enemyEntries.length === 0;
     spawnBtn.addEventListener('click', () =>
       this.spawnEnemyNearPlayer(this.adminSpawnEnemyId),
     );
@@ -896,6 +921,13 @@ export class CreativeModeUI {
     const list = document.createElement('div');
     list.className = 'editor-weight-list';
 
+    if (enemyIds.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'editor-empty-msg outlined-text';
+      empty.textContent = 'Aucun ennemi créé. Créez des ennemis dans l’onglet Enemies.';
+      list.appendChild(empty);
+    }
+
     for (const enemyId of enemyIds) {
       const enemy = draft.enemies[enemyId];
       const weight = draft.spawning.weights[enemyId] ?? 0;
@@ -947,7 +979,7 @@ export class CreativeModeUI {
   }
 
   // =========================================================================
-  // TAB 3: ENEMIES (Health, Appearance, Abdomen, Movement + Add New)
+  // TAB 3: ENEMIES (Name, Drops, Reusable Multi-Design System + Design Editor)
   // =========================================================================
   private renderEnemiesTab(draft: GameConfigSnapshot): void {
     const enemyIds = Object.keys(draft.enemies);
@@ -956,47 +988,47 @@ export class CreativeModeUI {
       ids: enemyIds,
       selectedId: this.selectedEnemyId,
       getLabel: (id) => draft.enemies[id]?.name ?? id,
-      addLabel: '+ New Enemy',
-      canDelete: enemyIds.length > 1,
+      addLabel: '+ Nouvel ennemi',
+      canDelete: enemyIds.length > 0 && Boolean(this.selectedEnemyId),
       onSelect: (id) => {
         this.selectedEnemyId = id;
         this.renderActiveTab();
         this.updateLivePreview();
       },
       onAdd: () => {
-        const newId = generateUniqueId('custom_ant', enemyIds);
+        const newId = generateUniqueId(`ennemi_${enemyIds.length + 1}`, enemyIds);
         configStore.updateDraft((d) => {
+          const firstPetalId = Object.keys(d.petals)[0];
           d.enemies[newId] = {
-            name: `New Ant ${enemyIds.length + 1}`,
+            name: `Ennemi ${enemyIds.length + 1}`,
             maxHp: 15,
-            radius: 0.48,
-            bodyColor: '#665278',
-            outlineColor: '#3d2e4c',
-            outlineWidth: 0.14,
-            mandibleColor: '#241b2e',
-            wanderSpeedMin: 0.45,
-            wanderSpeedMax: 0.85,
+            designIds: [],
+            wanderSpeedMin: 0.5,
+            wanderSpeedMax: 1.0,
             wanderDurationMin: 1.4,
             wanderDurationMax: 3.0,
-            idleDurationMin: 1.0,
-            idleDurationMax: 2.6,
-            drops: [
-              {
-                petalId: Object.keys(d.petals)[0] ?? 'sunflower',
-                chance: 0.4,
-                minRarity: d.rarities.defaultRarity,
-              },
-            ],
+            idleDurationMin: 0.9,
+            idleDurationMax: 2.2,
+            drops: firstPetalId
+              ? [
+                  {
+                    petalId: firstPetalId,
+                    chance: 0.35,
+                    minRarity: d.rarities.defaultRarity,
+                  },
+                ]
+              : [],
           };
-          d.spawning.weights[newId] = 2;
+          d.spawning.weights[newId] = 10;
         });
         this.selectedEnemyId = newId;
         this.renderActiveTab();
         this.updateLivePreview();
-        this.showFeedback(`Created new enemy "${newId}" in draft.`);
+        this.showFeedback(`Ennemi « ${newId} » créé. Cliquez sur « Nouveau design » pour le dessiner !`);
       },
       onDelete: () => {
         const targetId = this.selectedEnemyId;
+        if (!targetId) return;
         configStore.updateDraft((d) => {
           delete d.enemies[targetId];
           delete d.spawning.weights[targetId];
@@ -1004,53 +1036,52 @@ export class CreativeModeUI {
         this.ensureSelectionsValid();
         this.renderActiveTab();
         this.updateLivePreview();
+        this.showFeedback(`Ennemi « ${targetId} » supprimé.`);
       },
     });
 
     const enemy = draft.enemies[this.selectedEnemyId];
     if (!enemy) {
-      this.contentArea.appendChild(selectorBar);
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'editor-card';
+      const emptyMsg = document.createElement('p');
+      emptyMsg.className = 'editor-empty-msg outlined-text';
+      emptyMsg.textContent =
+        'Aucun ennemi existant. Cliquez sur « + Nouvel ennemi » pour créer un mob, configurer ses drops et lui créer un ou plusieurs designs.';
+      emptyCard.appendChild(emptyMsg);
+      this.contentArea.append(selectorBar, emptyCard);
       return;
     }
 
     const eid = this.selectedEnemyId;
+
+    // 1. Enemy Core Properties Card
     const card = document.createElement('div');
     card.className = 'editor-card';
-    card.appendChild(createSectionTitle(`Enemy Properties (${eid})`));
+    card.appendChild(createSectionTitle(`Ennemi : ${enemy.name} (${eid})`));
 
     const grid = document.createElement('div');
     grid.className = 'editor-form-grid';
 
     grid.appendChild(
       createTextField({
-        label: 'Name',
+        label: 'Nom de l’ennemi',
         value: enemy.name,
         onChange: (val) => {
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].name = val;
+            if (d.enemies[eid]) d.enemies[eid].name = val.trim() || enemy.name;
           });
           this.renderActiveTab();
         },
       }),
     );
 
-    const rarityNote = document.createElement('div');
-    rarityNote.className = 'editor-field';
-    const rarityLbl = document.createElement('span');
-    rarityLbl.className = 'editor-field-label outlined-text';
-    rarityLbl.textContent = 'Rarity';
-    const rarityVal = document.createElement('span');
-    rarityVal.className = 'editor-preview-stat outlined-text';
-    rarityVal.textContent = 'Random on spawn (1.15x size & 2x HP per rank)';
-    rarityNote.append(rarityLbl, rarityVal);
-    grid.appendChild(rarityNote);
-
     grid.appendChild(
       createNumberField({
-        label: 'Base Max HP',
+        label: 'PV de base (HP)',
         value: enemy.maxHp,
         min: 1,
-        max: 100000,
+        max: 1000000,
         step: 1,
         onChange: (val) => {
           configStore.updateDraft((d) => {
@@ -1062,39 +1093,14 @@ export class CreativeModeUI {
 
     grid.appendChild(
       createNumberField({
-        label: 'Radius',
-        suffix: 'wu',
-        value: enemy.radius,
-        min: 0.15,
-        max: 3,
-        step: 0.02,
+        label: 'Poids d’apparition',
+        value: draft.spawning.weights[eid] ?? 0,
+        min: 0,
+        max: 100000,
+        step: 1,
         onChange: (val) => {
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].radius = val;
-          });
-        },
-      }),
-    );
-
-    grid.appendChild(
-      createColorField({
-        label: 'Body Color',
-        value: enemy.bodyColor,
-        onChange: (hex) => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].bodyColor = hex;
-          });
-        },
-      }),
-    );
-
-    grid.appendChild(
-      createColorField({
-        label: 'Outline Color',
-        value: enemy.outlineColor,
-        onChange: (hex) => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].outlineColor = hex;
+            d.spawning.weights[eid] = Math.max(0, val);
           });
         },
       }),
@@ -1102,42 +1108,20 @@ export class CreativeModeUI {
 
     grid.appendChild(
       createNumberField({
-        label: 'Outline Width',
-        suffix: 'wu',
-        value: enemy.outlineWidth,
-        min: 0.01,
-        max: 0.8,
-        step: 0.01,
-        onChange: (val) => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].outlineWidth = val;
-          });
-        },
-      }),
-    );
-
-    grid.appendChild(
-      createColorField({
-        label: 'Mandible Color',
-        value: enemy.mandibleColor,
-        onChange: (hex) => {
-          configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].mandibleColor = hex;
-          });
-        },
-      }),
-    );
-
-    grid.appendChild(
-      createNumberField({
-        label: 'Wander Speed Min',
+        label: 'Vitesse min',
+        suffix: 'u/s',
         value: enemy.wanderSpeedMin,
         min: 0,
-        max: 15,
+        max: 20,
         step: 0.05,
         onChange: (val) => {
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].wanderSpeedMin = val;
+            if (d.enemies[eid]) {
+              d.enemies[eid].wanderSpeedMin = val;
+              if (d.enemies[eid].wanderSpeedMax < val) {
+                d.enemies[eid].wanderSpeedMax = val;
+              }
+            }
           });
         },
       }),
@@ -1145,14 +1129,17 @@ export class CreativeModeUI {
 
     grid.appendChild(
       createNumberField({
-        label: 'Wander Speed Max',
+        label: 'Vitesse max',
+        suffix: 'u/s',
         value: enemy.wanderSpeedMax,
         min: 0,
-        max: 15,
+        max: 20,
         step: 0.05,
         onChange: (val) => {
           configStore.updateDraft((d) => {
-            if (d.enemies[eid]) d.enemies[eid].wanderSpeedMax = val;
+            if (d.enemies[eid]) {
+              d.enemies[eid].wanderSpeedMax = Math.max(d.enemies[eid].wanderSpeedMin, val);
+            }
           });
         },
       }),
@@ -1160,164 +1147,326 @@ export class CreativeModeUI {
 
     card.appendChild(grid);
 
-    // Optional Two-Segment Abdomen toggle & sizing
-    const abdomenToggle = createCheckboxField({
-      label: 'Rear Abdomen Segment (Two-Segment Body)',
-      checked: Boolean(enemy.abdomen),
-      onChange: (checked) => {
+    // 2. Reusable Multi-Design Section ("Nouveau design" + Library)
+    const designsCard = document.createElement('div');
+    designsCard.className = 'editor-card';
+
+    const designsHeader = document.createElement('div');
+    designsHeader.className = 'editor-drops-header';
+    designsHeader.appendChild(
+      createSectionTitle(`Designs du mob (${enemy.designIds.length})`),
+    );
+
+    const newDesignBtn = document.createElement('button');
+    newDesignBtn.type = 'button';
+    newDesignBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
+    newDesignBtn.textContent = '+ Nouveau design';
+    newDesignBtn.addEventListener('click', () => this.createAndOpenNewDesign(eid));
+    designsHeader.appendChild(newDesignBtn);
+    designsCard.appendChild(designsHeader);
+
+    const designHint = document.createElement('div');
+    designHint.className = 'editor-preview-stat outlined-text';
+    designHint.textContent =
+      'Un ennemi peut recevoir plusieurs designs (choisi aléatoirement à l’apparition). Tous les designs sont réutilisables.';
+    designsCard.appendChild(designHint);
+
+    // Assigned designs grid
+    if (enemy.designIds.length === 0) {
+      const noDesign = document.createElement('div');
+      noDesign.className = 'editor-empty-msg outlined-text';
+      noDesign.textContent =
+        'Aucun design assigné. Cliquez sur « + Nouveau design » pour ouvrir l’éditeur de design !';
+      designsCard.appendChild(noDesign);
+    } else {
+      const designGrid = document.createElement('div');
+      designGrid.className = 'enemy-designs-grid';
+
+      for (const did of enemy.designIds) {
+        const design = draft.enemyDesigns[did];
+        if (!design) continue;
+
+        const dCard = document.createElement('div');
+        dCard.className = 'enemy-design-card';
+
+        const thumb = document.createElement('div');
+        thumb.className = 'enemy-design-thumb';
+        thumb.appendChild(createEnemyDesignSvg(design, 52));
+
+        const info = document.createElement('div');
+        info.className = 'enemy-design-info';
+
+        const dName = document.createElement('div');
+        dName.className = 'enemy-design-name outlined-text';
+        dName.textContent = design.name;
+
+        const ballCount = getDesignBalls(design).length;
+        const dMeta = document.createElement('div');
+        dMeta.className = 'enemy-design-meta outlined-text';
+        dMeta.textContent = `${ballCount} boule(s) • ${design.links.length} lien(s) • ${design.elements.length} calque(s)`;
+
+        const dBtns = document.createElement('div');
+        dBtns.className = 'enemy-design-actions';
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'editor-chip-btn outlined-text';
+        editBtn.textContent = '✎ Éditer';
+        editBtn.addEventListener('click', () => this.openDesignEditor(did));
+
+        const cloneBtn = document.createElement('button');
+        cloneBtn.type = 'button';
+        cloneBtn.className = 'editor-chip-btn outlined-text';
+        cloneBtn.textContent = '⧉ Dupliquer';
+        cloneBtn.addEventListener('click', () => this.duplicateDesignForEnemy(eid, did));
+
+        const unlinkBtn = document.createElement('button');
+        unlinkBtn.type = 'button';
+        unlinkBtn.className = 'editor-chip-btn editor-btn-danger outlined-text';
+        unlinkBtn.textContent = '✕ Retirer';
+        unlinkBtn.addEventListener('click', () => {
+          configStore.updateDraft((d) => {
+            const target = d.enemies[eid];
+            if (target) {
+              target.designIds = target.designIds.filter((id) => id !== did);
+            }
+          });
+          this.renderActiveTab();
+          this.updateLivePreview();
+        });
+
+        dBtns.append(editBtn, cloneBtn, unlinkBtn);
+        info.append(dName, dMeta, dBtns);
+        dCard.append(thumb, info);
+        designGrid.appendChild(dCard);
+      }
+
+      designsCard.appendChild(designGrid);
+    }
+
+    // Reuse existing design from global library
+    const availableToReuse = Object.entries(draft.enemyDesigns).filter(
+      ([did]) => !enemy.designIds.includes(did),
+    );
+    if (availableToReuse.length > 0) {
+      const reuseRow = document.createElement('div');
+      reuseRow.className = 'enemy-design-reuse-row';
+
+      const reuseSelect = document.createElement('select');
+      reuseSelect.className = 'editor-select';
+      for (const [did, des] of availableToReuse) {
+        const opt = document.createElement('option');
+        opt.value = did;
+        opt.textContent = `${des.name} (${did})`;
+        reuseSelect.appendChild(opt);
+      }
+
+      const attachBtn = document.createElement('button');
+      attachBtn.type = 'button';
+      attachBtn.className = 'editor-btn editor-btn-sm outlined-text';
+      attachBtn.textContent = '+ Réutiliser ce design';
+      attachBtn.addEventListener('click', () => {
+        const chosenId = reuseSelect.value;
+        if (!chosenId) return;
         configStore.updateDraft((d) => {
-          if (!d.enemies[eid]) return;
-          if (checked) {
-            d.enemies[eid].abdomen = { offsetFactor: 0.66, radiusFactor: 0.76 };
-          } else {
-            delete d.enemies[eid].abdomen;
+          const target = d.enemies[eid];
+          if (target && !target.designIds.includes(chosenId)) {
+            target.designIds.push(chosenId);
           }
         });
         this.renderActiveTab();
-      },
-    });
-    card.appendChild(abdomenToggle);
+        this.updateLivePreview();
+      });
 
-    if (enemy.abdomen) {
-      const abGrid = document.createElement('div');
-      abGrid.className = 'editor-form-grid';
-      abGrid.appendChild(
-        createNumberField({
-          label: 'Abdomen Offset',
-          value: enemy.abdomen.offsetFactor,
-          min: 0.2,
-          max: 1.8,
-          step: 0.02,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.abdomen) {
-                d.enemies[eid].abdomen.offsetFactor = val;
-              }
-            });
-          },
-        }),
-      );
-      abGrid.appendChild(
-        createNumberField({
-          label: 'Abdomen Size Ratio',
-          value: enemy.abdomen.radiusFactor,
-          min: 0.3,
-          max: 1.4,
-          step: 0.02,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.abdomen) {
-                d.enemies[eid].abdomen.radiusFactor = val;
-              }
-            });
-          },
-        }),
-      );
-      card.appendChild(abGrid);
+      reuseRow.append(reuseSelect, attachBtn);
+      designsCard.appendChild(reuseRow);
     }
 
-    // Optional Multi-Segment Chain Body (e.g. Caterpillar)
-    const segmentsToggle = createCheckboxField({
-      label: 'Segmented Chain Body (Caterpillar)',
-      checked: Boolean(enemy.segments),
-      onChange: (checked) => {
+    // 3. Inline Drops Configuration Card (right inside Enemies tab!)
+    const dropsCard = document.createElement('div');
+    dropsCard.className = 'editor-card';
+
+    const dropsHeader = document.createElement('div');
+    dropsHeader.className = 'editor-drops-header';
+    dropsHeader.appendChild(createSectionTitle(`Drops (${enemy.drops.length})`));
+
+    const addDropBtn = document.createElement('button');
+    addDropBtn.type = 'button';
+    addDropBtn.className = 'editor-btn editor-btn-accent editor-btn-sm outlined-text';
+    addDropBtn.textContent = '+ Ajouter un drop';
+    addDropBtn.addEventListener('click', () => {
+      configStore.updateDraft((d) => {
+        const target = d.enemies[eid];
+        if (!target) return;
+        const petalIds = Object.keys(d.petals);
+        const nextPetal =
+          petalIds[target.drops.length % petalIds.length] ?? petalIds[0] ?? 'sunflower';
+        target.drops.push({
+          petalId: nextPetal,
+          chance: 0.25,
+          minRarity: d.rarities.defaultRarity,
+        });
+      });
+      this.renderActiveTab();
+    });
+    dropsHeader.appendChild(addDropBtn);
+    dropsCard.appendChild(dropsHeader);
+
+    const dropsList = document.createElement('div');
+    dropsList.className = 'editor-drops-list';
+
+    if (enemy.drops.length === 0) {
+      const emptyDrop = document.createElement('p');
+      emptyDrop.className = 'editor-empty-msg outlined-text';
+      emptyDrop.textContent = 'Aucun drop configuré pour cet ennemi.';
+      dropsList.appendChild(emptyDrop);
+    } else {
+      enemy.drops.forEach((drop, dropIndex) => {
+        const row = document.createElement('div');
+        row.className = 'editor-drop-row';
+
+        const petalSelect = document.createElement('select');
+        petalSelect.className = 'editor-select editor-drop-select';
+        for (const [pid, p] of Object.entries(draft.petals)) {
+          const opt = document.createElement('option');
+          opt.value = pid;
+          opt.textContent = p.name;
+          if (pid === drop.petalId) opt.selected = true;
+          petalSelect.appendChild(opt);
+        }
+        petalSelect.addEventListener('change', () => {
+          configStore.updateDraft((d) => {
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.petalId = petalSelect.value;
+          });
+        });
+
+        const chanceWrap = document.createElement('label');
+        chanceWrap.className = 'editor-drop-mini-field';
+        const chanceInput = document.createElement('input');
+        chanceInput.type = 'number';
+        chanceInput.className = 'editor-input editor-drop-num';
+        chanceInput.min = '0';
+        chanceInput.max = '100';
+        chanceInput.step = '0.5';
+        chanceInput.value = String(Math.round(drop.chance * 100 * 100) / 100);
+        chanceInput.addEventListener('change', () => {
+          const pct = Math.max(0, Math.min(100, Number(chanceInput.value) || 0));
+          configStore.updateDraft((d) => {
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.chance = pct / 100;
+          });
+        });
+        const chanceLbl = document.createElement('span');
+        chanceLbl.className = 'outlined-text';
+        chanceLbl.textContent = '%';
+        chanceWrap.append(chanceInput, chanceLbl);
+
+        const minRaritySelect = document.createElement('select');
+        minRaritySelect.className = 'editor-select editor-drop-select';
+        for (const rid of draft.rarities.progression) {
+          const opt = document.createElement('option');
+          opt.value = rid;
+          opt.textContent = `Min: ${draft.rarities.items[rid]?.label ?? rid}`;
+          if (rid === drop.minRarity) opt.selected = true;
+          minRaritySelect.appendChild(opt);
+        }
+        minRaritySelect.addEventListener('change', () => {
+          configStore.updateDraft((d) => {
+            const targetDrop = d.enemies[eid]?.drops[dropIndex];
+            if (targetDrop) targetDrop.minRarity = minRaritySelect.value;
+          });
+        });
+
+        const delDropBtn = document.createElement('button');
+        delDropBtn.type = 'button';
+        delDropBtn.className = 'editor-icon-danger-btn';
+        delDropBtn.title = 'Supprimer ce drop';
+        delDropBtn.textContent = '✕';
+        delDropBtn.addEventListener('click', () => {
+          configStore.updateDraft((d) => {
+            d.enemies[eid]?.drops.splice(dropIndex, 1);
+          });
+          this.renderActiveTab();
+        });
+
+        row.append(petalSelect, chanceWrap, minRaritySelect, delDropBtn);
+        dropsList.appendChild(row);
+      });
+    }
+
+    dropsCard.appendChild(dropsList);
+
+    this.contentArea.append(selectorBar, card, designsCard, dropsCard);
+  }
+
+  private createAndOpenNewDesign(enemyId: string): void {
+    const draft = configStore.getDraftSnapshot();
+    const enemy = draft.enemies[enemyId];
+    if (!enemy) return;
+
+    const existingIds = Object.keys(draft.enemyDesigns);
+    const designIndex = enemy.designIds.length + 1;
+    const baseName = `${enemy.name} Design ${designIndex}`;
+    const newDesignId = generateUniqueId(baseName, existingIds);
+    const starter = createStarterEnemyDesign(baseName);
+
+    configStore.updateDraft((d) => {
+      d.enemyDesigns[newDesignId] = starter;
+      if (d.enemies[enemyId] && !d.enemies[enemyId].designIds.includes(newDesignId)) {
+        d.enemies[enemyId].designIds.push(newDesignId);
+      }
+    });
+
+    this.renderActiveTab();
+    this.updateLivePreview();
+    this.openDesignEditor(newDesignId);
+  }
+
+  private duplicateDesignForEnemy(enemyId: string, sourceDesignId: string): void {
+    const draft = configStore.getDraftSnapshot();
+    const source = draft.enemyDesigns[sourceDesignId];
+    if (!source) return;
+
+    const existingIds = Object.keys(draft.enemyDesigns);
+    const nextName = `${source.name} (copie)`;
+    const nextId = generateUniqueId(nextName, existingIds);
+    const cloned = cloneEditableEnemyDesign(source, nextName, true);
+
+    configStore.updateDraft((d) => {
+      d.enemyDesigns[nextId] = cloned;
+      if (d.enemies[enemyId] && !d.enemies[enemyId].designIds.includes(nextId)) {
+        d.enemies[enemyId].designIds.push(nextId);
+      }
+    });
+
+    this.renderActiveTab();
+    this.updateLivePreview();
+    this.showFeedback(`Design dupliqué : « ${nextName} ».`);
+  }
+
+  private openDesignEditor(designId: string): void {
+    const draft = configStore.getDraftSnapshot();
+    const design = draft.enemyDesigns[designId];
+    if (!design) return;
+
+    this.designEditorModal.open({
+      designId,
+      design,
+      onLiveChange: (id, updated) => {
         configStore.updateDraft((d) => {
-          if (!d.enemies[eid]) return;
-          if (checked) {
-            d.enemies[eid].segments = {
-              count: 10,
-              offset: 0.62,
-              size: 0.46,
-              eyeSize: 0.09,
-            };
-          } else {
-            delete d.enemies[eid].segments;
-          }
+          d.enemyDesigns[id] = updated;
+        });
+      },
+      onCommit: (id, updated) => {
+        configStore.updateDraft((d) => {
+          d.enemyDesigns[id] = updated;
         });
         this.renderActiveTab();
+        this.updateLivePreview();
+        this.showFeedback(`Design « ${updated.name} » enregistré dans le brouillon.`);
       },
     });
-    card.appendChild(segmentsToggle);
-
-    if (enemy.segments) {
-      const segGrid = document.createElement('div');
-      segGrid.className = 'editor-form-grid';
-
-      segGrid.appendChild(
-        createNumberField({
-          label: 'Segment Count',
-          value: enemy.segments.count,
-          min: 1,
-          max: 40,
-          step: 1,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.segments) {
-                d.enemies[eid].segments.count = Math.max(1, Math.round(val));
-              }
-            });
-          },
-        }),
-      );
-
-      segGrid.appendChild(
-        createNumberField({
-          label: 'Segment Offset',
-          suffix: 'wu',
-          value: enemy.segments.offset,
-          min: 0.05,
-          max: 5,
-          step: 0.02,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.segments) {
-                d.enemies[eid].segments.offset = val;
-              }
-            });
-          },
-        }),
-      );
-
-      segGrid.appendChild(
-        createNumberField({
-          label: 'Segment Size',
-          suffix: 'wu',
-          value: enemy.segments.size,
-          min: 0.05,
-          max: 4,
-          step: 0.02,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.segments) {
-                d.enemies[eid].segments.size = val;
-              }
-            });
-          },
-        }),
-      );
-
-      segGrid.appendChild(
-        createNumberField({
-          label: 'Eye Size',
-          suffix: 'wu',
-          value: enemy.segments.eyeSize,
-          min: 0.01,
-          max: 1,
-          step: 0.01,
-          onChange: (val) => {
-            configStore.updateDraft((d) => {
-              if (d.enemies[eid]?.segments) {
-                d.enemies[eid].segments.eyeSize = val;
-              }
-            });
-          },
-        }),
-      );
-
-      card.appendChild(segGrid);
-    }
-
-    this.contentArea.append(selectorBar, card);
   }
 
   // =========================================================================
@@ -2098,6 +2247,10 @@ export class CreativeModeUI {
     const eid = this.selectedDropsEnemyId;
     const enemy = draft.enemies[eid];
     if (!enemy) {
+      const empty = document.createElement('p');
+      empty.className = 'editor-empty-msg outlined-text';
+      empty.textContent = 'Aucun ennemi créé. Allez dans l’onglet Enemies pour en créer un.';
+      topCard.appendChild(empty);
       this.contentArea.appendChild(topCard);
       return;
     }

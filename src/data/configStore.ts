@@ -1,5 +1,6 @@
 import {
   ENEMIES,
+  ENEMY_DESIGNS as REPO_ENEMY_DESIGNS,
   ENEMY_DESPAWN_BUFFER_BEYOND_SCREEN,
   ENEMY_SPAWN_ATTEMPT_INTERVAL,
   ENEMY_SPAWN_CHANCE,
@@ -19,9 +20,15 @@ import {
 } from '../game/config';
 import {
   applyEnemiesConfig,
+  applyEnemyDesignsConfig,
   type EditableEnemyConfig,
   type EditableEnemyDropEntry,
 } from './enemies';
+import {
+  cloneEditableEnemyDesign,
+  sanitizeEnemyDesign,
+  type EditableEnemyDesign,
+} from './enemyDesign';
 import {
   applyMapTilesConfig,
   applyMapWeightsConfig,
@@ -33,8 +40,8 @@ import {
   type EditableRarityConfig,
 } from './rarities';
 
-export const SAVED_CONFIG_STORAGE_KEY = 'flower_io_saved_config_v1';
-export const EDITOR_DRAFT_STORAGE_KEY = 'flower_io_editor_draft_v1';
+export const SAVED_CONFIG_STORAGE_KEY = 'flower_io_saved_config_v2';
+export const EDITOR_DRAFT_STORAGE_KEY = 'flower_io_editor_draft_v2';
 
 export type GameMode = 'normal' | 'creative';
 
@@ -46,6 +53,7 @@ export interface GameConfigSnapshot {
     items: Record<string, EditableRarityConfig>;
   };
   petals: Record<string, EditablePetalConfig>;
+  enemyDesigns: Record<string, EditableEnemyDesign>;
   enemies: Record<string, EditableEnemyConfig>;
   spawning: EditableEnemySpawnConfig & {
     weights: Record<string, number>;
@@ -149,53 +157,17 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
     };
   }
 
+  const enemyDesigns: Record<string, EditableEnemyDesign> = {};
+  for (const [id, raw] of Object.entries(REPO_ENEMY_DESIGNS)) {
+    enemyDesigns[id] = cloneEditableEnemyDesign(raw);
+  }
+
   const enemies: Record<string, EditableEnemyConfig> = {};
   for (const [id, raw] of Object.entries(ENEMIES)) {
-    const rawExtended = raw as typeof raw & {
-      abdomen?: { offsetFactor: number; radiusFactor: number };
-      segments?: {
-        count: number;
-        offset: number;
-        size: number;
-        eyeSize: number;
-        segmentTypeId?: string;
-        firstSegmentTypeId?: string;
-      };
-      isSegmentBody?: boolean;
-    };
     enemies[id] = {
       name: raw.name,
       maxHp: raw.maxHp,
-      radius: raw.radius,
-      bodyColor: raw.bodyColor,
-      outlineColor: raw.outlineColor,
-      outlineWidth: raw.outlineWidth,
-      mandibleColor: raw.mandibleColor,
-      ...(rawExtended.abdomen
-        ? {
-            abdomen: {
-              offsetFactor: rawExtended.abdomen.offsetFactor,
-              radiusFactor: rawExtended.abdomen.radiusFactor,
-            },
-          }
-        : {}),
-      ...(rawExtended.segments
-        ? {
-            segments: {
-              count: rawExtended.segments.count,
-              offset: rawExtended.segments.offset,
-              size: rawExtended.segments.size,
-              eyeSize: rawExtended.segments.eyeSize,
-              ...(rawExtended.segments.segmentTypeId
-                ? { segmentTypeId: rawExtended.segments.segmentTypeId }
-                : {}),
-              ...(rawExtended.segments.firstSegmentTypeId
-                ? { firstSegmentTypeId: rawExtended.segments.firstSegmentTypeId }
-                : {}),
-            },
-          }
-        : {}),
-      ...(rawExtended.isSegmentBody ? { isSegmentBody: true } : {}),
+      designIds: Array.isArray(raw.designIds) ? [...raw.designIds] : [],
       wanderSpeedMin: raw.wanderSpeedMin,
       wanderSpeedMax: raw.wanderSpeedMax,
       wanderDurationMin: raw.wanderDurationMin,
@@ -212,7 +184,9 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
 
   const weights: Record<string, number> = {};
   for (const [id, w] of Object.entries(MAP_ENEMY_SPAWN_WEIGHTS)) {
-    weights[id] = w;
+    if (Object.prototype.hasOwnProperty.call(enemies, id)) {
+      weights[id] = w;
+    }
   }
   for (const id of Object.keys(enemies)) {
     if (!Object.prototype.hasOwnProperty.call(weights, id)) {
@@ -221,13 +195,14 @@ export function buildRepoDefaultSnapshot(): GameConfigSnapshot {
   }
 
   return {
-    version: 1,
+    version: 2,
     rarities: {
       defaultRarity: DEFAULT_RARITY_VALUE,
       progression: [...RARITY_PROGRESSION_VALUE],
       items: raritiesItems,
     },
     petals,
+    enemyDesigns,
     enemies,
     spawning: {
       spawnAttemptInterval: ENEMY_SPAWN_ATTEMPT_INTERVAL,
@@ -457,55 +432,55 @@ export function sanitizeConfigSnapshot(
   const finalPetals = Object.keys(petals).length > 0 ? petals : base.petals;
   const firstPetalId = Object.keys(finalPetals)[0] ?? 'sunflower';
 
-  // 3. Enemies
+  // 3a. Reusable Enemy Designs
+  const rawEnemyDesigns = isPlainObject(raw.enemyDesigns) ? raw.enemyDesigns : null;
+  const enemyDesigns: Record<string, EditableEnemyDesign> = {};
+  if (rawEnemyDesigns) {
+    for (const [id, entry] of Object.entries(rawEnemyDesigns)) {
+      const safeId = id.trim();
+      if (!safeId) continue;
+      enemyDesigns[safeId] = sanitizeEnemyDesign(entry, safeId);
+    }
+  } else {
+    for (const [id, entry] of Object.entries(base.enemyDesigns)) {
+      enemyDesigns[id] = cloneEditableEnemyDesign(entry);
+    }
+  }
+
+  // 3b. Enemies (empty {} is explicitly allowed — all legacy v1 enemies are discarded)
+  const isV2Snapshot = typeof raw.version === 'number' && raw.version >= 2;
   const rawEnemies = isPlainObject(raw.enemies) ? raw.enemies : null;
   const enemies: Record<string, EditableEnemyConfig> = {};
-  if (rawEnemies && Object.keys(rawEnemies).length > 0) {
+  if (rawEnemies && isV2Snapshot) {
     for (const [id, entry] of Object.entries(rawEnemies)) {
       if (!isPlainObject(entry)) continue;
       const safeId = id.trim();
       if (!safeId) continue;
       const def = base.enemies[safeId] ?? {
         name: safeId,
-        maxHp: 10,
-        radius: 0.45,
-        bodyColor: '#575757',
-        outlineColor: '#3b3b3b',
-        outlineWidth: 0.14,
-        mandibleColor: '#242424',
+        maxHp: 15,
+        designIds: [],
         wanderSpeedMin: 0.45,
-        wanderSpeedMax: 0.85,
+        wanderSpeedMax: 0.9,
         wanderDurationMin: 1.4,
         wanderDurationMax: 3.0,
-        idleDurationMin: 1.0,
-        idleDurationMax: 2.6,
+        idleDurationMin: 0.9,
+        idleDurationMax: 2.2,
         drops: [],
       };
 
-      const rawAbdomen = isPlainObject(entry.abdomen) ? entry.abdomen : null;
-      const abdomen = rawAbdomen
-        ? {
-            offsetFactor: toFiniteNumber(rawAbdomen.offsetFactor, 0.66, 0.1, 2.5),
-            radiusFactor: toFiniteNumber(rawAbdomen.radiusFactor, 0.76, 0.2, 2.0),
+      const designIds: string[] = [];
+      if (Array.isArray(entry.designIds)) {
+        for (const rawDid of entry.designIds) {
+          if (
+            typeof rawDid === 'string' &&
+            Object.prototype.hasOwnProperty.call(enemyDesigns, rawDid) &&
+            !designIds.includes(rawDid)
+          ) {
+            designIds.push(rawDid);
           }
-        : undefined;
-
-      const rawSegments = isPlainObject(entry.segments) ? entry.segments : null;
-      const segments = rawSegments
-        ? {
-            count: Math.round(toFiniteNumber(rawSegments.count, 10, 1, 40)),
-            offset: toFiniteNumber(rawSegments.offset, 0.62, 0.05, 5),
-            size: toFiniteNumber(rawSegments.size, 0.46, 0.05, 4),
-            eyeSize: toFiniteNumber(rawSegments.eyeSize, 0.09, 0.01, 1),
-            ...(typeof rawSegments.segmentTypeId === 'string' && rawSegments.segmentTypeId
-              ? { segmentTypeId: rawSegments.segmentTypeId }
-              : {}),
-            ...(typeof rawSegments.firstSegmentTypeId === 'string' &&
-            rawSegments.firstSegmentTypeId
-              ? { firstSegmentTypeId: rawSegments.firstSegmentTypeId }
-              : {}),
-          }
-        : undefined;
+        }
+      }
 
       const drops: EditableEnemyDropEntry[] = [];
       if (Array.isArray(entry.drops)) {
@@ -531,78 +506,6 @@ export function sanitizeConfigSnapshot(
             minRarity,
           });
         }
-      } else if (Array.isArray(entry.lootTables) || Array.isArray(entry.lootTable)) {
-        // Backwards-compatible migration from legacy lootTables / lootTable drafts
-        const byPetal = new Map<string, { missProb: number; minRank: number; minRarity: string }>();
-        const addLegacyOption = (petalId: string, rarity: string, prob: number): void => {
-          const rank = Math.max(0, progression.indexOf(rarity));
-          const prev = byPetal.get(petalId);
-          if (prev) {
-            prev.missProb *= 1 - Math.max(0, Math.min(1, prob));
-            if (rank < prev.minRank) {
-              prev.minRank = rank;
-              prev.minRarity = rarity;
-            }
-          } else {
-            byPetal.set(petalId, {
-              missProb: 1 - Math.max(0, Math.min(1, prob)),
-              minRank: rank,
-              minRarity: rarity,
-            });
-          }
-        };
-
-        if (Array.isArray(entry.lootTables)) {
-          for (const rawTable of entry.lootTables) {
-            if (!isPlainObject(rawTable) || !Array.isArray(rawTable.rewards)) continue;
-            const tableChance = toFiniteNumber(rawTable.chance, 0.25, 0, 1);
-            const totalOpts = Math.max(1, rawTable.rewards.length);
-            for (const rawOpt of rawTable.rewards) {
-              if (!isPlainObject(rawOpt)) continue;
-              const rawPid =
-                migratedCustomPetalToDaisy && rawOpt.petalId === 'custom_petal'
-                  ? 'daisy'
-                  : rawOpt.petalId;
-              const petalId =
-                typeof rawPid === 'string' &&
-                Object.prototype.hasOwnProperty.call(finalPetals, rawPid)
-                  ? rawPid
-                  : firstPetalId;
-              const rarity =
-                typeof rawOpt.rarity === 'string' &&
-                Object.prototype.hasOwnProperty.call(finalRarityItems, rawOpt.rarity)
-                  ? rawOpt.rarity
-                  : defaultRarity;
-              addLegacyOption(petalId, rarity, tableChance / totalOpts);
-            }
-          }
-        } else if (Array.isArray(entry.lootTable)) {
-          for (const rawRule of entry.lootTable) {
-            if (!isPlainObject(rawRule)) continue;
-            const petalId =
-              typeof rawRule.petalId === 'string' &&
-              Object.prototype.hasOwnProperty.call(finalPetals, rawRule.petalId)
-                ? rawRule.petalId
-                : firstPetalId;
-            const rarity =
-              typeof rawRule.rarity === 'string' &&
-              Object.prototype.hasOwnProperty.call(finalRarityItems, rawRule.rarity)
-                ? rawRule.rarity
-                : defaultRarity;
-            addLegacyOption(petalId, rarity, toFiniteNumber(rawRule.chance, 0.25, 0, 1));
-          }
-        }
-
-        for (const [petalId, info] of byPetal.entries()) {
-          const chance = Math.max(0, Math.min(1, 1 - info.missProb));
-          if (chance > 0) {
-            drops.push({
-              petalId,
-              chance: Math.round(chance * 10000) / 10000,
-              minRarity: info.minRarity,
-            });
-          }
-        }
       }
 
       const wanderSpeedMin = toFiniteNumber(entry.wanderSpeedMin, def.wanderSpeedMin, 0, 30);
@@ -626,22 +529,10 @@ export function sanitizeConfigSnapshot(
         toFiniteNumber(entry.idleDurationMax, def.idleDurationMax, 0, 30),
       );
 
-      const isSegmentBody =
-        typeof entry.isSegmentBody === 'boolean'
-          ? entry.isSegmentBody
-          : Boolean(def.isSegmentBody);
-
       enemies[safeId] = {
         name: toNonEmptyString(entry.name, def.name),
         maxHp: toFiniteNumber(entry.maxHp, def.maxHp, 0.5, 1000000),
-        radius: toFiniteNumber(entry.radius, def.radius, 0.12, 4),
-        bodyColor: toColorHex(entry.bodyColor, def.bodyColor),
-        outlineColor: toColorHex(entry.outlineColor, def.outlineColor),
-        outlineWidth: toFiniteNumber(entry.outlineWidth, def.outlineWidth, 0.01, 1.5),
-        mandibleColor: toColorHex(entry.mandibleColor, def.mandibleColor),
-        ...(abdomen ? { abdomen } : {}),
-        ...(segments ? { segments } : {}),
-        ...(isSegmentBody ? { isSegmentBody: true } : {}),
+        designIds,
         wanderSpeedMin,
         wanderSpeedMax,
         wanderDurationMin,
@@ -652,7 +543,7 @@ export function sanitizeConfigSnapshot(
       };
     }
   }
-  const finalEnemies = Object.keys(enemies).length > 0 ? enemies : base.enemies;
+  const finalEnemies = rawEnemies && isV2Snapshot ? enemies : base.enemies;
 
   // 4. Spawning & Weights
   const rawSpawning = isPlainObject(raw.spawning) ? raw.spawning : null;
@@ -683,13 +574,14 @@ export function sanitizeConfigSnapshot(
       : sanitizeMapTilesRows(base.map.tiles);
 
   return {
-    version: 1,
+    version: 2,
     rarities: {
       defaultRarity,
       progression,
       items: finalRarityItems,
     },
     petals: finalPetals,
+    enemyDesigns,
     enemies: finalEnemies,
     spawning: {
       spawnAttemptInterval: toFiniteNumber(
@@ -757,6 +649,7 @@ function removeStorageKey(key: string): void {
 function applySnapshotToGameRegistries(snapshot: GameConfigSnapshot): void {
   applyRaritiesConfig(snapshot.rarities);
   applyPetalsConfig(snapshot.petals);
+  applyEnemyDesignsConfig(snapshot.enemyDesigns);
   applyEnemiesConfig(snapshot.enemies);
   applyMapWeightsConfig(snapshot.spawning.weights);
   applyEnemySpawnConfig(snapshot.spawning);

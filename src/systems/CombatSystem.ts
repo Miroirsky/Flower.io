@@ -89,17 +89,27 @@ export class CombatSystem {
           continue;
         }
 
-        if (
-          intersectsOrientedBoxCircle(
-            px,
-            py,
-            box,
-            boxAngle,
-            enemy.position.x,
-            enemy.position.y,
-            enemy.radius,
-          )
-        ) {
+        const balls = enemy.getCollisionBalls();
+        let hit = false;
+        for (let b = 0; b < balls.length; b++) {
+          const ball = balls[b];
+          if (
+            intersectsOrientedBoxCircle(
+              px,
+              py,
+              box,
+              boxAngle,
+              ball.x,
+              ball.y,
+              ball.radius,
+            )
+          ) {
+            hit = true;
+            break;
+          }
+        }
+
+        if (hit) {
           enemy.recordDamager(attackerPlayerId);
           const killed = enemy.takeDamage(petal.getDamage());
           petal.triggerDestroy();

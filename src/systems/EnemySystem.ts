@@ -61,8 +61,6 @@ const VIEW_ATTACH_MARGIN_WORLD = 4;
 const VIEW_DETACH_MARGIN_WORLD = 8;
 /** Minimum seconds between repeated contact damage hits from the same enemy. */
 const CONTACT_DAMAGE_COOLDOWN = 0.25;
-/** Delay (seconds) between consecutive disconnected chain segments dying in a cascade. */
-const CHAIN_CASCADE_DEATH_INTERVAL = 0.2;
 /** Maximum lifetime (seconds) for multiplayer ground loot before automatic cleanup. */
 const MULTIPLAYER_LOOT_MAX_AGE_SEC = 120;
 
@@ -164,7 +162,7 @@ export class EnemySystem {
       }
     }
 
-    // 2. Update all active enemies in forward order (so chain heads move before their trailing segments)
+    // 2. Update all active enemies
     //    Use Host Far-Enemy LOD: enemies far outside every player's viewport step at 1/4 rate (4x dt)
     this.simFrameCounter = (this.simFrameCounter + 1) >>> 0;
     const lodPhase = this.simFrameCounter & 3;
@@ -193,44 +191,35 @@ export class EnemySystem {
       return false;
     };
 
-    const cascadeDead: Enemy[] = [];
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy.isAlive()) {
         continue;
       }
 
-      if (enemy.pendingChainDeathTimer !== null) {
-        enemy.pendingChainDeathTimer -= dt;
-        if (enemy.pendingChainDeathTimer <= 0) {
-          enemy.pendingChainDeathTimer = null;
-          enemy.forceKill();
-          cascadeDead.push(enemy);
-          continue;
-        }
-      }
-
       const nearPlayer = isEnemyNearAnyPlayer(enemy);
       let stepDt = deltaTime;
-      if (!nearPlayer && enemy.pendingChainDeathTimer === null) {
-        const bucketKey = enemy.chainId ?? enemy.id;
-        if ((bucketKey & 3) !== lodPhase) {
+      if (!nearPlayer) {
+        if ((enemy.id & 3) !== lodPhase) {
           continue;
         }
         stepDt = Math.min(deltaTime * 4, 0.16);
       }
 
       enemy.update(stepDt);
-      if (resolveCircleMapCollision(enemy.position, enemy.radius) && !enemy.isChainSegment) {
+      const prevX = enemy.position.x;
+      const prevY = enemy.position.y;
+      if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+        enemy.pose.translateAll(enemy.position.x - prevX, enemy.position.y - prevY);
         enemy.bounceHeading();
       }
-      if (!enemy.isChainSegment && enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
-        resolveCircleMapCollision(enemy.position, enemy.radius);
+      if (enemy.clampToHomeTile(MAX_HOME_TILE_DISTANCE_WORLD)) {
+        const bx = enemy.position.x;
+        const by = enemy.position.y;
+        if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+          enemy.pose.translateAll(enemy.position.x - bx, enemy.position.y - by);
+        }
       }
-    }
-
-    for (let i = 0; i < cascadeDead.length; i++) {
-      this.handleEnemyDeath(cascadeDead[i]);
     }
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
@@ -282,8 +271,8 @@ export class EnemySystem {
 
       const dx = Math.abs(enemy.position.x - viewerPlayer.position.x);
       const dy = Math.abs(enemy.position.y - viewerPlayer.position.y);
-      const attachX = halfViewW + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
-      const attachY = halfViewH + enemy.radius + VIEW_ATTACH_MARGIN_WORLD;
+      const attachX = halfViewW + enemy.boundingRadius + VIEW_ATTACH_MARGIN_WORLD;
+      const attachY = halfViewH + enemy.boundingRadius + VIEW_ATTACH_MARGIN_WORLD;
 
       if (dx <= attachX && dy <= attachY) {
         if (!enemy.hasView()) {
@@ -297,8 +286,8 @@ export class EnemySystem {
           pixelsPerWorldUnit,
         );
       } else if (enemy.hasView()) {
-        const detachX = halfViewW + enemy.radius + VIEW_DETACH_MARGIN_WORLD;
-        const detachY = halfViewH + enemy.radius + VIEW_DETACH_MARGIN_WORLD;
+        const detachX = halfViewW + enemy.boundingRadius + VIEW_DETACH_MARGIN_WORLD;
+        const detachY = halfViewH + enemy.boundingRadius + VIEW_DETACH_MARGIN_WORLD;
         if (dx > detachX || dy > detachY) {
           enemy.releaseView();
         } else {
@@ -447,12 +436,11 @@ export class EnemySystem {
           undefined,
           undefined,
           state.rarity ?? DEFAULT_PETAL_RARITY,
+          state.designId ?? undefined,
         );
-        enemy.isChainSegment = state.isChainSegment;
-        enemy.chainId = state.chainId;
         enemy.radius = state.radius;
         enemy.maxHp = state.maxHp;
-        enemy.setFacingAngle(state.facingAngle);
+        enemy.setFacingAngle(state.facingAngle, true);
         this.clientEnemiesById.set(state.id, enemy);
         this.enemyLayer.addChild(enemy.view);
       }
@@ -600,10 +588,10 @@ export class EnemySystem {
         const e = this.enemies[i];
         if (!e.isAlive()) continue;
         if (
-          e.position.x + e.radius >= minX &&
-          e.position.x - e.radius <= maxX &&
-          e.position.y + e.radius >= minY &&
-          e.position.y - e.radius <= maxY
+          e.position.x + e.boundingRadius >= minX &&
+          e.position.x - e.boundingRadius <= maxX &&
+          e.position.y + e.boundingRadius >= minY &&
+          e.position.y - e.boundingRadius <= maxY
         ) {
           out.push(e);
         }
@@ -631,10 +619,10 @@ export class EnemySystem {
             continue;
           }
           if (
-            e.position.x + e.radius >= minX &&
-            e.position.x - e.radius <= maxX &&
-            e.position.y + e.radius >= minY &&
-            e.position.y - e.radius <= maxY
+            e.position.x + e.boundingRadius >= minX &&
+            e.position.x - e.boundingRadius <= maxX &&
+            e.position.y + e.boundingRadius >= minY &&
+            e.position.y - e.boundingRadius <= maxY
           ) {
             out.push(e);
           }
@@ -666,6 +654,7 @@ export class EnemySystem {
       out[i] = {
         id: enemy.id,
         typeId: enemy.getTypeId(),
+        designId: enemy.designId ?? undefined,
         rarity: enemy.rarity,
         x: enemy.position.x,
         y: enemy.position.y,
@@ -675,8 +664,8 @@ export class EnemySystem {
         hp: enemy.getHp(),
         maxHp: enemy.maxHp,
         radius: enemy.radius,
-        isChainSegment: enemy.isChainSegment,
-        chainId: enemy.chainId,
+        isChainSegment: false,
+        chainId: null,
         hitFlash: enemy.getHitFlashTimer(),
       };
     }
@@ -757,7 +746,7 @@ export class EnemySystem {
       }
     }
     for (let i = 0; i < count; i++) {
-      const r = this.enemies[i].radius;
+      const r = this.enemies[i].boundingRadius;
       if (r > maxEnemyRadius) {
         maxEnemyRadius = r;
       }
@@ -769,10 +758,6 @@ export class EnemySystem {
     const invCellSize = 1 / cellSize;
 
     const resolvePair = (a: Enemy, b: Enemy): void => {
-      // Do not push apart segments belonging to the same caterpillar chain
-      if (a.chainId !== null && a.chainId === b.chainId) {
-        return;
-      }
       const minDist = a.radius + b.radius;
       const dx = b.position.x - a.position.x;
       const dy = b.position.y - a.position.y;
@@ -802,13 +787,19 @@ export class EnemySystem {
       const pushA = overlap * (invMassA / invSum);
       const pushB = overlap * (invMassB / invSum);
 
-      a.position.x -= nx * pushA;
-      a.position.y -= ny * pushA;
-      b.position.x += nx * pushB;
-      b.position.y += ny * pushB;
+      a.applyTranslation(-nx * pushA, -ny * pushA);
+      b.applyTranslation(nx * pushB, ny * pushB);
 
-      resolveCircleMapCollision(a.position, a.radius);
-      resolveCircleMapCollision(b.position, b.radius);
+      const ax = a.position.x;
+      const ay = a.position.y;
+      if (resolveCircleMapCollision(a.position, a.radius)) {
+        a.pose.translateAll(a.position.x - ax, a.position.y - ay);
+      }
+      const bx = b.position.x;
+      const by = b.position.y;
+      if (resolveCircleMapCollision(b.position, b.radius)) {
+        b.pose.translateAll(b.position.x - bx, b.position.y - by);
+      }
     };
 
     const grid = this.spatialGrid;
@@ -856,7 +847,7 @@ export class EnemySystem {
             break;
           }
         }
-        if (!nearPlayer && (pass > 0 || ((enemy.chainId ?? enemy.id) & 3) !== lodPhase)) {
+        if (!nearPlayer && (pass > 0 || (enemy.id & 3) !== lodPhase)) {
           continue;
         }
 
@@ -904,76 +895,87 @@ export class EnemySystem {
               if (!enemy.isAlive()) {
                 continue;
               }
-              const minDist = player.radius + enemy.radius;
-              const dx = enemy.position.x - player.position.x;
-              const dy = enemy.position.y - player.position.y;
-              const distSq = dx * dx + dy * dy;
-              if (distSq >= minDist * minDist) {
-                continue;
-              }
-
-              let nx: number;
-              let ny: number;
-              let dist: number;
-              if (distSq > 1e-8) {
-                dist = Math.sqrt(distSq);
-                nx = dx / dist;
-                ny = dy / dist;
-              } else {
-                const angle = (enemy.id * 2.399963) % (Math.PI * 2);
-                nx = Math.cos(angle);
-                ny = Math.sin(angle);
-                dist = 0;
-              }
-
-              const overlap = minDist - dist;
-              const enemyInvMass = 1 / Math.max(0.01, enemy.radius * enemy.radius);
-              const invSum = playerInvMass + enemyInvMass;
-              const pushPlayer = overlap * (playerInvMass / invSum);
-              const pushEnemy = overlap * (enemyInvMass / invSum);
-
-              player.position.x -= nx * pushPlayer;
-              player.position.y -= ny * pushPlayer;
-              enemy.position.x += nx * pushEnemy;
-              enemy.position.y += ny * pushEnemy;
-              playerMoved = true;
-
-              resolveCircleMapCollision(enemy.position, enemy.radius);
-
-              // Apply mutual collision damage and knockback once per contact cooldown per player
-              const cooldownKey = `${participant.id}:${enemy.id}`;
-              if (
-                player.isAlive() &&
-                enemy.isAlive() &&
-                !this.contactCooldowns.has(cooldownKey)
-              ) {
-                this.contactCooldowns.set(cooldownKey, CONTACT_DAMAGE_COOLDOWN);
-
-                const punchDistance = GAME_CONFIG.player.collisionPunchDistance;
-                const playerHpBefore = Math.max(0.01, player.getHp());
-                const enemyHpBefore = Math.max(0.01, enemy.getHp());
-
-                const damageToPlayer = enemy.definition.maxHp * 0.1;
-                const damageToEnemy = player.maxHp * 0.1;
-
-                const playerKnockback = Math.min(
-                  (damageToPlayer / playerHpBefore) * punchDistance,
-                  punchDistance * 4,
-                );
-                const enemyKnockback = Math.min(
-                  (damageToEnemy / enemyHpBefore) * punchDistance,
-                  punchDistance * 4,
-                );
-
-                player.applyKnockback(-nx * playerKnockback, -ny * playerKnockback);
-                enemy.applyKnockback(nx * enemyKnockback, ny * enemyKnockback);
-
-                player.takeDamage(damageToPlayer);
-                enemy.recordDamager(participant.id);
-                const enemyKilled = enemy.takeDamage(damageToEnemy);
-                if (enemyKilled) {
-                  killedByCollision.push(enemy);
+              const balls = enemy.getCollisionBalls();
+              for (let b = 0; b < balls.length; b++) {
+                const ball = balls[b];
+                const minDist = player.radius + ball.radius;
+                const dx = ball.x - player.position.x;
+                const dy = ball.y - player.position.y;
+                const distSq = dx * dx + dy * dy;
+                if (distSq >= minDist * minDist) {
+                  continue;
                 }
+
+                let nx: number;
+                let ny: number;
+                let dist: number;
+                if (distSq > 1e-8) {
+                  dist = Math.sqrt(distSq);
+                  nx = dx / dist;
+                  ny = dy / dist;
+                } else {
+                  const angle = (enemy.id * 2.399963) % (Math.PI * 2);
+                  nx = Math.cos(angle);
+                  ny = Math.sin(angle);
+                  dist = 0;
+                }
+
+                const overlap = minDist - dist;
+                const enemyInvMass = 1 / Math.max(0.01, ball.radius * ball.radius);
+                const invSum = playerInvMass + enemyInvMass;
+                const pushPlayer = overlap * (playerInvMass / invSum);
+                const pushEnemy = overlap * (enemyInvMass / invSum);
+
+                player.position.x -= nx * pushPlayer;
+                player.position.y -= ny * pushPlayer;
+                enemy.applyTranslation(nx * pushEnemy, ny * pushEnemy);
+                playerMoved = true;
+
+                const exBefore = enemy.position.x;
+                const eyBefore = enemy.position.y;
+                if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+                  enemy.pose.translateAll(
+                    enemy.position.x - exBefore,
+                    enemy.position.y - eyBefore,
+                  );
+                }
+
+                // Apply mutual collision damage and knockback once per contact cooldown per player
+                const cooldownKey = `${participant.id}:${enemy.id}`;
+                if (
+                  player.isAlive() &&
+                  enemy.isAlive() &&
+                  !this.contactCooldowns.has(cooldownKey)
+                ) {
+                  this.contactCooldowns.set(cooldownKey, CONTACT_DAMAGE_COOLDOWN);
+
+                  const punchDistance = GAME_CONFIG.player.collisionPunchDistance;
+                  const playerHpBefore = Math.max(0.01, player.getHp());
+                  const enemyHpBefore = Math.max(0.01, enemy.getHp());
+
+                  const damageToPlayer = enemy.definition.maxHp * 0.1;
+                  const damageToEnemy = player.maxHp * 0.1;
+
+                  const playerKnockback = Math.min(
+                    (damageToPlayer / playerHpBefore) * punchDistance,
+                    punchDistance * 4,
+                  );
+                  const enemyKnockback = Math.min(
+                    (damageToEnemy / enemyHpBefore) * punchDistance,
+                    punchDistance * 4,
+                  );
+
+                  player.applyKnockback(-nx * playerKnockback, -ny * playerKnockback);
+                  enemy.applyKnockback(nx * enemyKnockback, ny * enemyKnockback);
+
+                  player.takeDamage(damageToPlayer);
+                  enemy.recordDamager(participant.id);
+                  const enemyKilled = enemy.takeDamage(damageToEnemy);
+                  if (enemyKilled) {
+                    killedByCollision.push(enemy);
+                  }
+                }
+                break;
               }
             }
           }
@@ -987,52 +989,13 @@ export class EnemySystem {
       for (const deadEnemy of killedByCollision) {
         this.handleEnemyDeath(deadEnemy);
       }
-
-      // Keep trailing chain segments aligned after collision pushes
-      for (let i = 0; i < this.enemies.length; i++) {
-        const enemy = this.enemies[i];
-        if (enemy.isAlive() && enemy.isChainSegment && enemy.chainPrev?.isAlive()) {
-          enemy.followChainLeader();
-        }
-      }
     }
   }
 
   /**
-   * Handles enemy death: unlinks any chain, schedules disconnected trailing segments
-   * to die one by one every 0.2s, removes the enemy, and rolls independent loot drops.
+   * Handles enemy death: removes the enemy and rolls independent loot drops.
    */
   public handleEnemyDeath(enemy: Enemy): void {
-    // Unlink from the segment/head directly ahead
-    if (enemy.chainPrev) {
-      if (enemy.chainPrev.chainNext === enemy) {
-        enemy.chainPrev.chainNext = null;
-      }
-      enemy.chainPrev = null;
-    }
-
-    // Any trailing segments behind this dead head/segment are now disconnected from the head:
-    // schedule them to die one by one at 0.2s intervals and inherit damager credits
-    let curr = enemy.chainNext;
-    enemy.chainNext = null;
-    let step = 1;
-    while (curr) {
-      const next = curr.chainNext;
-      curr.chainPrev = null;
-      curr.copyDamagersFrom(enemy);
-      if (curr.isAlive()) {
-        const delay = step * CHAIN_CASCADE_DEATH_INTERVAL;
-        if (
-          curr.pendingChainDeathTimer === null ||
-          delay < curr.pendingChainDeathTimer
-        ) {
-          curr.pendingChainDeathTimer = delay;
-        }
-        step++;
-      }
-      curr = next;
-    }
-
     const idx = this.enemies.indexOf(enemy);
     if (idx !== -1) {
       this.removeEnemyAt(idx);
@@ -1159,7 +1122,6 @@ export class EnemySystem {
     if (this.tileEnemies[tileIdx] === null) {
       this.tileEnemies[tileIdx] = enemy;
     }
-    this.spawnChainSegmentsForHead(enemy);
     return enemy;
   }
 
@@ -1168,20 +1130,6 @@ export class EnemySystem {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       if (!this.enemies[i].refreshFromDefinition()) {
         this.removeEnemyAt(i);
-      }
-    }
-    // Sync chain offset/size from head definitions (scaled by head rarity) onto live trailing segments
-    for (let i = 0; i < this.enemies.length; i++) {
-      const enemy = this.enemies[i];
-      if (!enemy.isChainSegment && enemy.definition.segments) {
-        const spec = enemy.definition.segments;
-        const sizeScale = getEnemyRaritySizeMultiplier(enemy.rarity);
-        let curr = enemy.chainNext;
-        while (curr) {
-          curr.chainOffset = spec.offset * sizeScale;
-          curr.radius = spec.size * sizeScale;
-          curr = curr.chainNext;
-        }
       }
     }
     for (let i = this.lootDrops.length - 1; i >= 0; i--) {
@@ -1314,70 +1262,13 @@ export class EnemySystem {
     }
 
     const enemy = new Enemy(this.nextEnemyId++, typeId, spawnX, spawnY, tx, ty, rarity);
-    resolveCircleMapCollision(enemy.position, enemy.radius);
+    const ex = enemy.position.x;
+    const ey = enemy.position.y;
+    if (resolveCircleMapCollision(enemy.position, enemy.radius)) {
+      enemy.pose.translateAll(enemy.position.x - ex, enemy.position.y - ey);
+    }
     this.enemies.push(enemy);
     this.tileEnemies[ty * MAP_GRID_SIZE + tx] = enemy;
-    this.spawnChainSegmentsForHead(enemy);
-  }
-
-  /**
-   * Spawns individual linked segment enemies behind a segmented head enemy (e.g. Caterpillar).
-   * Segments share the head's chainId and follow each other at `segments.offset`.
-   */
-  private spawnChainSegmentsForHead(head: Enemy): void {
-    const spec = head.definition.segments;
-    if (!spec || spec.count <= 0) {
-      return;
-    }
-
-    const defaultSegTypeId: EnemyTypeId =
-      (spec.segmentTypeId && ENEMY_DEFINITIONS[spec.segmentTypeId]
-        ? spec.segmentTypeId
-        : null) ??
-      (ENEMY_DEFINITIONS[`${head.definition.id}_segment`]
-        ? `${head.definition.id}_segment`
-        : null) ??
-      (ENEMY_DEFINITIONS['caterpillar_segment']
-        ? 'caterpillar_segment'
-        : head.definition.id);
-
-    const firstSegTypeId: EnemyTypeId =
-      spec.firstSegmentTypeId && ENEMY_DEFINITIONS[spec.firstSegmentTypeId]
-        ? spec.firstSegmentTypeId
-        : defaultSegTypeId;
-
-    head.chainId = head.id;
-    let prev = head;
-    const angle = head.getFacingAngle();
-    const sizeScale = getEnemyRaritySizeMultiplier(head.rarity);
-    const scaledOffset = spec.offset * sizeScale;
-    const scaledSize = spec.size * sizeScale;
-
-    for (let i = 0; i < spec.count; i++) {
-      const segTypeId = i === 0 ? firstSegTypeId : defaultSegTypeId;
-      const segX = prev.position.x - Math.cos(angle) * scaledOffset;
-      const segY = prev.position.y - Math.sin(angle) * scaledOffset;
-      const seg = new Enemy(
-        this.nextEnemyId++,
-        segTypeId,
-        segX,
-        segY,
-        head.homeTileX,
-        head.homeTileY,
-        head.rarity,
-      );
-      seg.chainId = head.id;
-      seg.isChainSegment = true;
-      seg.chainOffset = scaledOffset;
-      seg.radius = scaledSize;
-      seg.setFacingAngle(angle);
-      seg.chainPrev = prev;
-      prev.chainNext = seg;
-
-      resolveCircleMapCollision(seg.position, seg.radius);
-      this.enemies.push(seg);
-      prev = seg;
-    }
   }
 
   private removeEnemyAt(index: number): void {

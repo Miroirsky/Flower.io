@@ -1,5 +1,13 @@
-import { ENEMIES } from '../../values/enemies';
-import { hexToNumber } from '../utils/color';
+import { ENEMIES, ENEMY_DESIGNS as DEFAULT_ENEMY_DESIGNS } from '../../values/enemies';
+import {
+  cloneEditableEnemyDesign,
+  computeDesignBoundingRadius,
+  computeDesignHeadRadius,
+  createStarterEnemyDesign,
+  type EditableEnemyDesign,
+  type EnemyDesign,
+  type EnemyDesignId,
+} from './enemyDesign';
 import type { PetalTypeId } from './petals';
 import {
   DEFAULT_PETAL_RARITY,
@@ -31,52 +39,12 @@ export interface RolledLootDrop {
   readonly quantity: number;
 }
 
-export interface EnemyAbdomenSpec {
-  /** Center distance behind the main body as a multiple of enemy radius. */
-  readonly offsetFactor: number;
-  /** Abdomen radius as a multiple of enemy radius. */
-  readonly radiusFactor: number;
-}
-
-export interface EnemySegmentsSpec {
-  /** Number of trailing body balls behind the head. */
-  readonly count: number;
-  /** Center-to-center spacing between consecutive balls in world units. */
-  readonly offset: number;
-  /** Radius of each trailing segment ball in world units. */
-  readonly size: number;
-  /** Radius of each round black eye on the head in world units. */
-  readonly eyeSize: number;
-  /** Optional enemy type ID used for trailing body segments. */
-  readonly segmentTypeId?: EnemyTypeId;
-  /** Optional enemy type ID used specifically for the first segment right after the head (e.g. Worm darker collar). */
-  readonly firstSegmentTypeId?: EnemyTypeId;
-}
-
 export interface EditableEnemyConfig {
   name: string;
   /** Base max HP at Basic rarity (scaled by 2^rarityRank on spawn). */
   maxHp: number;
-  /** Base radius at Basic rarity (scaled by 1.15^rarityRank on spawn). */
-  radius: number;
-  bodyColor: string;
-  outlineColor: string;
-  outlineWidth: number;
-  mandibleColor: string;
-  abdomen?: {
-    offsetFactor: number;
-    radiusFactor: number;
-  };
-  segments?: {
-    count: number;
-    offset: number;
-    size: number;
-    eyeSize: number;
-    segmentTypeId?: EnemyTypeId;
-    firstSegmentTypeId?: EnemyTypeId;
-  };
-  /** When true, renders as a plain round segment ball without mandibles or eyes. */
-  isSegmentBody?: boolean;
+  /** Reusable design IDs assigned to this enemy (one is chosen on spawn). */
+  designIds: EnemyDesignId[];
   wanderSpeedMin: number;
   wanderSpeedMax: number;
   wanderDurationMin: number;
@@ -92,18 +60,12 @@ export interface EnemyDefinition {
   readonly name: string;
   /** Base max HP at Basic rarity (multiplied by 2^rarityRank per spawned instance). */
   readonly maxHp: number;
-  /** Base body collision & visual radius in world units (multiplied by 1.15^rarityRank per spawned instance). */
+  /** Computed base head radius in world units from primary design (for spawning/UI stats). */
   readonly radius: number;
-  readonly bodyColor: number;
-  readonly outlineColor: number;
-  readonly outlineWidth: number;
-  readonly mandibleColor: number;
-  /** Optional rear abdomen segment (e.g. Worker Ant two-segment silhouette). */
-  readonly abdomen?: EnemyAbdomenSpec;
-  /** Optional multi-ball following chain body (e.g. Caterpillar, Worm). */
-  readonly segments?: EnemySegmentsSpec;
-  /** When true, renders as a plain round segment ball without mandibles or eyes. */
-  readonly isSegmentBody?: boolean;
+  /** Computed base bounding radius in world units covering all balls of the primary design. */
+  readonly boundingRadius: number;
+  /** Reusable design IDs attached to this enemy. */
+  readonly designIds: readonly EnemyDesignId[];
   /** Wandering speed range in world units per second. */
   readonly wanderSpeedMin: number;
   readonly wanderSpeedMax: number;
@@ -117,46 +79,83 @@ export interface EnemyDefinition {
   readonly drops: readonly EnemyDropEntry[];
 }
 
+/** Live reusable design registry updated in-place by configStore. */
+export const ENEMY_DESIGNS: Record<EnemyDesignId, EnemyDesign> = {};
+
+/** Live enemy definitions registry updated in-place by configStore. */
 export const ENEMY_DEFINITIONS: Record<EnemyTypeId, EnemyDefinition> = {};
+
+const FALLBACK_DESIGN: EnemyDesign = {
+  id: '__fallback__',
+  ...createStarterEnemyDesign('Default'),
+};
+
+export function getEnemyDesign(designId: EnemyDesignId | null | undefined): EnemyDesign | null {
+  if (!designId) return null;
+  return ENEMY_DESIGNS[designId] ?? null;
+}
+
+export function getPrimaryDesignForEnemy(def: EnemyDefinition | null | undefined): EnemyDesign {
+  if (def) {
+    for (let i = 0; i < def.designIds.length; i++) {
+      const found = ENEMY_DESIGNS[def.designIds[i]];
+      if (found) {
+        return found;
+      }
+    }
+  }
+  return FALLBACK_DESIGN;
+}
+
+export function pickDesignIdForEnemy(
+  def: EnemyDefinition,
+  rng: () => number = Math.random,
+): EnemyDesignId | null {
+  const valid: EnemyDesignId[] = [];
+  for (let i = 0; i < def.designIds.length; i++) {
+    const did = def.designIds[i];
+    if (ENEMY_DESIGNS[did]) {
+      valid.push(did);
+    }
+  }
+  if (valid.length === 0) {
+    return null;
+  }
+  if (valid.length === 1) {
+    return valid[0];
+  }
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * valid.length);
+  return valid[idx];
+}
 
 function buildEnemyDefinition(
   id: EnemyTypeId,
   raw: EditableEnemyConfig,
 ): EnemyDefinition {
-  const abdomen = raw.abdomen
-    ? {
-        offsetFactor: raw.abdomen.offsetFactor,
-        radiusFactor: raw.abdomen.radiusFactor,
-      }
-    : undefined;
+  const designIds = Array.isArray(raw.designIds)
+    ? raw.designIds.filter((did) => typeof did === 'string' && did.trim().length > 0)
+    : [];
 
-  const segments = raw.segments
-    ? {
-        count: Math.max(1, Math.round(raw.segments.count)),
-        offset: Math.max(0.05, raw.segments.offset),
-        size: Math.max(0.05, raw.segments.size),
-        eyeSize: Math.max(0.01, raw.segments.eyeSize),
-        ...(raw.segments.segmentTypeId
-          ? { segmentTypeId: raw.segments.segmentTypeId }
-          : {}),
-        ...(raw.segments.firstSegmentTypeId
-          ? { firstSegmentTypeId: raw.segments.firstSegmentTypeId }
-          : {}),
-      }
-    : undefined;
+  let primaryDesign: EditableEnemyDesign | null = null;
+  for (const did of designIds) {
+    if (ENEMY_DESIGNS[did]) {
+      primaryDesign = ENEMY_DESIGNS[did];
+      break;
+    }
+  }
+
+  const radius = computeDesignHeadRadius(primaryDesign);
+  const boundingRadius = primaryDesign
+    ? computeDesignBoundingRadius(primaryDesign)
+    : radius;
 
   return {
     id,
     name: raw.name,
     maxHp: raw.maxHp,
-    radius: raw.radius,
-    bodyColor: hexToNumber(raw.bodyColor),
-    outlineColor: hexToNumber(raw.outlineColor),
-    outlineWidth: raw.outlineWidth,
-    mandibleColor: hexToNumber(raw.mandibleColor),
-    ...(abdomen ? { abdomen } : {}),
-    ...(segments ? { segments } : {}),
-    ...(raw.isSegmentBody ? { isSegmentBody: true } : {}),
+    radius,
+    boundingRadius,
+    designIds,
     wanderSpeedMin: raw.wanderSpeedMin,
     wanderSpeedMax: raw.wanderSpeedMax,
     wanderDurationMin: raw.wanderDurationMin,
@@ -169,6 +168,21 @@ function buildEnemyDefinition(
       minRarity: entry.minRarity || DEFAULT_PETAL_RARITY,
     })),
   };
+}
+
+/** Replaces the live reusable design registry in-place (used by configStore). */
+export function applyEnemyDesignsConfig(
+  designs: Readonly<Record<EnemyDesignId, EditableEnemyDesign>>,
+): void {
+  for (const key of Object.keys(ENEMY_DESIGNS)) {
+    delete ENEMY_DESIGNS[key];
+  }
+  for (const [id, raw] of Object.entries(designs)) {
+    ENEMY_DESIGNS[id] = {
+      id,
+      ...cloneEditableEnemyDesign(raw),
+    };
+  }
 }
 
 /** Replaces the live enemy registry in-place from a snapshot (used by configStore). */
@@ -215,7 +229,8 @@ export function rollEnemyDrops(
 }
 
 // Initialize from built-in values/enemies.ts defaults
-applyEnemiesConfig(ENEMIES as unknown as Record<EnemyTypeId, EditableEnemyConfig>);
+applyEnemyDesignsConfig(DEFAULT_ENEMY_DESIGNS);
+applyEnemiesConfig(ENEMIES);
 
 export function isValidEnemyId(value: string): value is EnemyTypeId {
   return Object.prototype.hasOwnProperty.call(ENEMY_DEFINITIONS, value);

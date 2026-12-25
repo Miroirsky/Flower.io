@@ -1,7 +1,20 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
-import { ENEMY_DEFINITIONS, type EnemyDefinition, type EnemyTypeId } from '../data/enemies';
+import {
+  ENEMY_DEFINITIONS,
+  getEnemyDesign,
+  getPrimaryDesignForEnemy,
+  pickDesignIdForEnemy,
+  type EnemyDefinition,
+  type EnemyTypeId,
+} from '../data/enemies';
+import type { EditableEnemyDesign, EnemyDesignId } from '../data/enemyDesign';
+import {
+  getElementDescriptor,
+  type ElementAnimationContext,
+} from '../data/enemyDesignRegistry';
 import {
   MAP_GRID_SIZE,
+  resolveCircleMapCollision,
   tileToWorldCenterX,
   tileToWorldCenterY,
   worldToTileX,
@@ -16,6 +29,10 @@ import {
 } from '../data/rarities';
 import { GAME_CONFIG } from '../game/config';
 import { TimedEntityInterpolator } from '../net/InterpolationBuffer';
+import {
+  EnemyDesignInstanceState,
+  type LiveBallPose,
+} from '../systems/EnemyDesignPhysics';
 import { lerpColorNumber } from '../utils/color';
 import { clamp, type Vec2 } from '../utils/math';
 
@@ -35,6 +52,12 @@ function normalizeAngleDelta(delta: number): number {
   return d;
 }
 
+export interface EnemyCollisionBall {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
 export class Enemy {
   public readonly id: number;
   public definition: EnemyDefinition;
@@ -48,25 +71,21 @@ export class Enemy {
   public rarity: Rarity;
   /** Effective max HP of this instance (definition.maxHp * 2^rarityRank). */
   public maxHp: number;
-  /** Effective collision & visual radius of this instance (definition.radius * 1.15^rarityRank). */
+  /** Effective head collision radius of this instance. */
   public radius: number;
+  /** Overall bounding radius from head position covering all balls of the design. */
+  public boundingRadius: number;
+  /** Selected reusable design ID used by this enemy instance. */
+  public designId: EnemyDesignId | null;
+  /** Live kinematic pose of all balls in this enemy's design. */
+  public readonly pose: EnemyDesignInstanceState;
 
-  /** Shared chain ID for multi-segment enemies (e.g. Caterpillar head + segments). */
-  public chainId: number | null = null;
-  /** Segment or head directly ahead of this segment in a chain. */
-  public chainPrev: Enemy | null = null;
-  /** Segment directly behind this enemy in a chain. */
-  public chainNext: Enemy | null = null;
-  /** Follow distance (world units) behind chainPrev. */
-  public chainOffset = 0;
-  /** True for trailing body segments spawned by a head enemy. */
-  public isChainSegment = false;
-  /** Countdown (seconds) until cascade death after being disconnected from the head. */
-  public pendingChainDeathTimer: number | null = null;
   /** Player IDs who have dealt damage to this enemy (used for multiplayer loot eligibility). */
   public readonly damagerIds = new Set<string>();
+  public readonly velocity: Vec2 = { x: 0, y: 0 };
 
   private readonly typeId: EnemyTypeId;
+  private activeDesign: EditableEnemyDesign;
   private viewInstance: Container | null = null;
   private bodyContainer: Container | null = null;
   private bodyGraphics: Graphics | null = null;
@@ -83,9 +102,9 @@ export class Enemy {
   private stateTimer = 0;
   private hitFlashTimer = 0;
   private readonly knockbackVelocity: Vec2 = { x: 0, y: 0 };
-  public readonly velocity: Vec2 = { x: 0, y: 0 };
   private netTimeline: TimedEntityInterpolator | null = null;
   private lastNetSampleTime = -1;
+  private readonly fallbackCollisionBall: [EnemyCollisionBall];
 
   constructor(
     id: number,
@@ -95,6 +114,7 @@ export class Enemy {
     homeTileX?: number,
     homeTileY?: number,
     rarity: Rarity = DEFAULT_PETAL_RARITY,
+    designIdOverride?: EnemyDesignId | null,
   ) {
     this.id = id;
     this.typeId = typeId;
@@ -114,12 +134,27 @@ export class Enemy {
     this.homeTileIndex = this.homeTileY * MAP_GRID_SIZE + this.homeTileX;
     this.homeWorldX = tileToWorldCenterX(this.homeTileX);
     this.homeWorldY = tileToWorldCenterY(this.homeTileY);
-    this.radius = this.definition.radius * getEnemyRaritySizeMultiplier(this.rarity);
-    this.maxHp = this.definition.maxHp * getEnemyRarityHpMultiplier(this.rarity);
-    this.hp = this.maxHp;
+
+    const sizeScale = getEnemyRaritySizeMultiplier(this.rarity);
+    this.designId =
+      designIdOverride !== undefined
+        ? designIdOverride
+        : pickDesignIdForEnemy(this.definition);
+    this.activeDesign =
+      getEnemyDesign(this.designId) ?? getPrimaryDesignForEnemy(this.definition);
+
+    this.pose = new EnemyDesignInstanceState(this.activeDesign, sizeScale);
 
     this.facingAngle = Math.random() * Math.PI * 2;
     this.targetAngle = this.facingAngle;
+    this.pose.resetAt(startX, startY, this.facingAngle);
+
+    this.radius = this.computeHeadRadius(sizeScale);
+    this.boundingRadius = this.pose.computeLiveBoundingRadius(startX, startY);
+    this.maxHp = this.definition.maxHp * getEnemyRarityHpMultiplier(this.rarity);
+    this.hp = this.maxHp;
+    this.fallbackCollisionBall = [{ x: startX, y: startY, radius: this.radius }];
+
     this.enterNextWanderState();
   }
 
@@ -161,10 +196,10 @@ export class Enemy {
     this.hudContainer = new Container();
     this.hpBarFill = new Graphics();
 
-    this.buildBodyVisuals();
+    this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
+    this.redrawDesignBody();
     this.buildHudVisuals();
 
-    this.bodyContainer.rotation = this.facingAngle;
     view.addChild(this.bodyContainer, this.hudContainer);
     view.visible = false;
   }
@@ -183,6 +218,30 @@ export class Enemy {
 
   public getHitFlashTimer(): number {
     return this.hitFlashTimer;
+  }
+
+  public getDesign(): EditableEnemyDesign {
+    return this.activeDesign;
+  }
+
+  /** Returns all active collision circles for this mob (every ball in its live pose). */
+  public getCollisionBalls(): readonly EnemyCollisionBall[] {
+    if (this.pose.ballPoses.length > 0) {
+      return this.pose.ballPoses;
+    }
+    this.fallbackCollisionBall[0] = {
+      x: this.position.x,
+      y: this.position.y,
+      radius: this.radius,
+    };
+    return this.fallbackCollisionBall;
+  }
+
+  /** Translates the head and all body balls together (used by collision resolution). */
+  public applyTranslation(dx: number, dy: number): void {
+    this.position.x += dx;
+    this.position.y += dy;
+    this.pose.translateAll(dx, dy);
   }
 
   public recordDamager(playerId: string): void {
@@ -215,6 +274,7 @@ export class Enemy {
       this.position.x = x;
       this.position.y = y;
       this.facingAngle = facingAngle;
+      this.pose.resetAt(x, y, facingAngle);
     } else if (serverTimeMs !== this.lastNetSampleTime) {
       this.netTimeline.push(serverTimeMs, x, y, vx, vy, facingAngle);
     }
@@ -226,9 +286,6 @@ export class Enemy {
     this.hp = clampedHp;
     this.alive = clampedHp > 0;
     if (hpChanged) {
-      if (this.isChainSegment && this.hudContainer && this.hp < this.maxHp) {
-        this.hudContainer.visible = true;
-      }
       this.redrawHealthFill();
     }
 
@@ -237,42 +294,35 @@ export class Enemy {
     }
   }
 
-  /** Evaluates the enemy's Hermite interpolation timeline at `renderTimeMs` for 60-144 FPS fluidity. */
+  /** Evaluates the enemy's Hermite interpolation timeline at `renderTimeMs`. */
   public stepNetworkInterpolation(renderTimeMs: number, deltaTime: number): void {
     const dt = Math.max(deltaTime, 0);
     if (this.netTimeline) {
-      const pose = this.netTimeline.sample(renderTimeMs);
-      if (pose) {
+      const poseSample = this.netTimeline.sample(renderTimeMs);
+      if (poseSample) {
         const distSq =
-          (pose.x - this.position.x) ** 2 + (pose.y - this.position.y) ** 2;
+          (poseSample.x - this.position.x) ** 2 + (poseSample.y - this.position.y) ** 2;
         if (distSq > 25) {
-          this.position.x = pose.x;
-          this.position.y = pose.y;
-          this.facingAngle = pose.angle;
+          this.position.x = poseSample.x;
+          this.position.y = poseSample.y;
+          this.facingAngle = poseSample.angle;
+          this.pose.resetAt(this.position.x, this.position.y, this.facingAngle);
         } else {
           const alpha = 1 - Math.exp(-32 * dt);
-          this.position.x += (pose.x - this.position.x) * alpha;
-          this.position.y += (pose.y - this.position.y) * alpha;
+          this.position.x += (poseSample.x - this.position.x) * alpha;
+          this.position.y += (poseSample.y - this.position.y) * alpha;
           this.facingAngle +=
-            normalizeAngleDelta(pose.angle - this.facingAngle) * alpha;
+            normalizeAngleDelta(poseSample.angle - this.facingAngle) * alpha;
+          this.pose.step(this.position.x, this.position.y, this.facingAngle, dt);
         }
+        this.boundingRadius = this.pose.computeLiveBoundingRadius(
+          this.position.x,
+          this.position.y,
+        );
       }
     }
 
-    if (this.hitFlashTimer > 0) {
-      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
-    }
-    if (this.hitOverlay) {
-      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
-      this.hitOverlay.alpha =
-        flashDuration > 0 && this.hitFlashTimer > 0
-          ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
-          : 0;
-      this.hitOverlay.visible = this.hitFlashTimer > 0;
-    }
-    if (this.bodyContainer) {
-      this.bodyContainer.rotation = this.facingAngle;
-    }
+    this.stepHitFlash(dt);
   }
 
   /** Applies authoritative state from a multiplayer host snapshot (fallback non-timed path). */
@@ -291,43 +341,33 @@ export class Enemy {
     if (distSq > 16) {
       this.position.x = x;
       this.position.y = y;
+      this.facingAngle = facingAngle;
+      this.pose.resetAt(x, y, facingAngle);
     } else {
       this.position.x += (x - this.position.x) * smooth;
       this.position.y += (y - this.position.y) * smooth;
+      this.facingAngle += normalizeAngleDelta(facingAngle - this.facingAngle) * smooth;
+      this.pose.step(this.position.x, this.position.y, this.facingAngle, dt);
     }
 
-    const angleDiff = normalizeAngleDelta(facingAngle - this.facingAngle);
-    this.facingAngle += angleDiff * smooth;
     this.radius = radius;
+    this.boundingRadius = this.pose.computeLiveBoundingRadius(
+      this.position.x,
+      this.position.y,
+    );
 
     const clampedHp = Math.max(0, Math.min(this.maxHp, hp));
     const hpChanged = Math.abs(clampedHp - this.hp) > 1e-4;
     this.hp = clampedHp;
     this.alive = clampedHp > 0;
     if (hpChanged) {
-      if (this.isChainSegment && this.hudContainer && this.hp < this.maxHp) {
-        this.hudContainer.visible = true;
-      }
       this.redrawHealthFill();
     }
 
     if (hitFlash > this.hitFlashTimer) {
       this.hitFlashTimer = hitFlash;
-    } else if (this.hitFlashTimer > 0) {
-      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
-    }
-
-    if (this.hitOverlay) {
-      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
-      this.hitOverlay.alpha =
-        flashDuration > 0 && this.hitFlashTimer > 0
-          ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
-          : 0;
-      this.hitOverlay.visible = this.hitFlashTimer > 0;
-    }
-
-    if (this.bodyContainer) {
-      this.bodyContainer.rotation = this.facingAngle;
+    } else {
+      this.stepHitFlash(dt);
     }
   }
 
@@ -335,35 +375,17 @@ export class Enemy {
     return this.facingAngle;
   }
 
-  public setFacingAngle(angle: number): void {
+  public setFacingAngle(angle: number, resetPose = false): void {
     this.facingAngle = angle;
     this.targetAngle = angle;
+    if (resetPose) {
+      this.pose.resetAt(this.position.x, this.position.y, this.facingAngle);
+    }
   }
 
-  /** Immediately marks this enemy dead (used for disconnected chain cascade death). */
   public forceKill(): void {
     this.hp = 0;
     this.alive = false;
-  }
-
-  /** Moves this trailing segment to stay at `chainOffset` behind `chainPrev`. */
-  public followChainLeader(): void {
-    const prev = this.chainPrev;
-    if (!prev || !prev.isAlive() || this.chainOffset <= 0) {
-      return;
-    }
-    const dx = this.position.x - prev.position.x;
-    const dy = this.position.y - prev.position.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 1e-5) {
-      this.position.x = prev.position.x + (dx / dist) * this.chainOffset;
-      this.position.y = prev.position.y + (dy / dist) * this.chainOffset;
-      this.facingAngle = Math.atan2(-dy, -dx);
-    } else {
-      this.position.x = prev.position.x - Math.cos(prev.facingAngle) * this.chainOffset;
-      this.position.y = prev.position.y - Math.sin(prev.facingAngle) * this.chainOffset;
-      this.facingAngle = prev.facingAngle;
-    }
   }
 
   /** Adds a smooth knockback impulse whose integrated travel distance equals (dx, dy) in world units. */
@@ -380,9 +402,6 @@ export class Enemy {
 
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlashTimer = GAME_CONFIG.enemies.hitFlashDuration;
-    if (this.isChainSegment && this.hudContainer) {
-      this.hudContainer.visible = true;
-    }
     this.redrawHealthFill();
 
     if (this.hp <= 0) {
@@ -394,7 +413,7 @@ export class Enemy {
 
   /**
    * Passive slight random wandering.
-   * Does not flee, chase, or react to the player.
+   * The head ball steers and moves, pulling rigid clusters and flexible trailing chains.
    */
   public update(deltaTime: number): void {
     if (!this.alive) {
@@ -403,29 +422,27 @@ export class Enemy {
       return;
     }
 
+    const dt = Math.max(deltaTime, 0);
     const prevX = this.position.x;
     const prevY = this.position.y;
 
-    if (!this.isChainSegment) {
-      this.stateTimer -= deltaTime;
-      if (this.stateTimer <= 0) {
-        this.enterNextWanderState();
-      }
+    this.stateTimer -= dt;
+    if (this.stateTimer <= 0) {
+      this.enterNextWanderState();
+    }
 
-      if (this.isWandering) {
-        const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
-        this.facingAngle +=
-          angleDiff * Math.min(1, deltaTime * GAME_CONFIG.enemies.turnSmoothing);
-        this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * deltaTime;
-        this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * deltaTime;
-      }
+    if (this.isWandering) {
+      const angleDiff = normalizeAngleDelta(this.targetAngle - this.facingAngle);
+      this.facingAngle +=
+        angleDiff * Math.min(1, dt * GAME_CONFIG.enemies.turnSmoothing);
+      this.position.x += Math.cos(this.facingAngle) * this.moveSpeed * dt;
+      this.position.y += Math.sin(this.facingAngle) * this.moveSpeed * dt;
     }
 
     if (
       Math.abs(this.knockbackVelocity.x) > 1e-4 ||
       Math.abs(this.knockbackVelocity.y) > 1e-4
     ) {
-      const dt = Math.max(deltaTime, 0);
       const decay = Math.exp(-KNOCKBACK_DAMPING * dt);
       const factor = (1 - decay) / KNOCKBACK_DAMPING;
       this.position.x += this.knockbackVelocity.x * factor;
@@ -439,38 +456,43 @@ export class Enemy {
       }
     }
 
-    if (this.isChainSegment && this.chainPrev && this.chainPrev.isAlive()) {
-      this.followChainLeader();
-    }
-
-    if (deltaTime > 1e-4) {
-      const invDt = 1 / deltaTime;
+    if (dt > 1e-4) {
+      const invDt = 1 / dt;
       const instVx = (this.position.x - prevX) * invDt;
       const instVy = (this.position.y - prevY) * invDt;
       this.velocity.x = this.velocity.x * 0.5 + instVx * 0.5;
       this.velocity.y = this.velocity.y * 0.5 + instVy * 0.5;
     }
 
-    if (this.bodyContainer) {
-      this.bodyContainer.rotation = this.facingAngle;
-    }
+    // Advance rigid + flexible body rig from the updated head pose
+    this.pose.step(
+      this.position.x,
+      this.position.y,
+      this.facingAngle,
+      dt,
+      this.isWandering ? this.moveSpeed : 0,
+    );
 
-    if (this.hitFlashTimer > 0) {
-      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
-      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - deltaTime);
-      const flashAlpha =
-        flashDuration > 0 ? (this.hitFlashTimer / flashDuration) * 0.55 : 0;
-      const flashVisible = this.hitFlashTimer > 0;
-      if (this.hitOverlay) {
-        this.hitOverlay.alpha = flashAlpha;
-        this.hitOverlay.visible = flashVisible;
+    // Keep trailing flexible balls out of solid rock tiles
+    if (this.pose.hasFlexibleLinks) {
+      const headId = this.pose.headBallId;
+      for (let i = 0; i < this.pose.ballPoses.length; i++) {
+        const bp = this.pose.ballPoses[i];
+        if (bp.ballId === headId) continue;
+        resolveCircleMapCollision(bp, bp.radius);
       }
     }
+
+    this.boundingRadius = this.pose.computeLiveBoundingRadius(
+      this.position.x,
+      this.position.y,
+    );
+
+    this.stepHitFlash(dt);
   }
 
   /**
    * Ensures this enemy cannot move farther than `maxDistanceWorldUnits` from its home tile center.
-   * When clamped, steers its wander heading back toward its home tile.
    */
   public clampToHomeTile(maxDistanceWorldUnits: number): boolean {
     const dx = this.position.x - this.homeWorldX;
@@ -482,8 +504,9 @@ export class Enemy {
 
     const dist = Math.sqrt(distSq);
     const scale = maxDistanceWorldUnits / dist;
-    this.position.x = this.homeWorldX + dx * scale;
-    this.position.y = this.homeWorldY + dy * scale;
+    const nextX = this.homeWorldX + dx * scale;
+    const nextY = this.homeWorldY + dy * scale;
+    this.applyTranslation(nextX - this.position.x, nextY - this.position.y);
 
     const angleToHome = Math.atan2(-dy, -dx);
     this.targetAngle = angleToHome + randomRange(-0.6, 0.6);
@@ -504,8 +527,9 @@ export class Enemy {
     view.visible = this.alive;
     view.position.set(screenX, screenY);
     view.scale.set(pixelsPerWorldUnit / GEOMETRY_UNITS_PER_WORLD_UNIT);
-    if (this.bodyContainer) {
-      this.bodyContainer.rotation = this.facingAngle;
+
+    if (this.alive) {
+      this.redrawDesignBody();
     }
   }
 
@@ -518,7 +542,7 @@ export class Enemy {
     this.releaseView();
   }
 
-  /** Rebuilds enemy visuals, HUD, radius, and HP ratio from live ENEMY_DEFINITIONS. */
+  /** Rebuilds enemy visuals, HUD, design rig, radius, and HP ratio from live registries. */
   public refreshFromDefinition(): boolean {
     const nextDef = ENEMY_DEFINITIONS[this.typeId];
     if (!nextDef) {
@@ -527,20 +551,27 @@ export class Enemy {
 
     const hpRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
     this.definition = nextDef;
-    this.radius = nextDef.radius * getEnemyRaritySizeMultiplier(this.rarity);
+
+    if (!this.designId || !nextDef.designIds.includes(this.designId) || !getEnemyDesign(this.designId)) {
+      this.designId = pickDesignIdForEnemy(nextDef);
+    }
+    this.activeDesign =
+      getEnemyDesign(this.designId) ?? getPrimaryDesignForEnemy(nextDef);
+
+    const sizeScale = getEnemyRaritySizeMultiplier(this.rarity);
+    this.pose.setDesign(this.activeDesign, sizeScale);
+    this.pose.resetAt(this.position.x, this.position.y, this.facingAngle);
+
+    this.radius = this.computeHeadRadius(sizeScale);
+    this.boundingRadius = this.pose.computeLiveBoundingRadius(
+      this.position.x,
+      this.position.y,
+    );
     this.maxHp = nextDef.maxHp * getEnemyRarityHpMultiplier(this.rarity);
     this.hp = Math.max(0.01, Math.min(this.maxHp, hpRatio * this.maxHp));
 
-    if (
-      this.bodyGraphics &&
-      this.hitOverlay &&
-      this.bodyContainer &&
-      this.hudContainer
-    ) {
-      this.bodyGraphics.clear();
-      this.hitOverlay.clear();
-      this.bodyContainer.removeChildren();
-      this.buildBodyVisuals();
+    if (this.bodyGraphics && this.hitOverlay && this.hudContainer) {
+      this.redrawDesignBody();
 
       for (const child of [...this.hudContainer.children]) {
         this.hudContainer.removeChild(child);
@@ -553,12 +584,34 @@ export class Enemy {
     return true;
   }
 
+  private computeHeadRadius(sizeScale: number): number {
+    const headId = this.pose.headBallId;
+    const headPose = headId ? this.pose.ballPoseMap.get(headId) : null;
+    if (headPose) {
+      return headPose.radius;
+    }
+    return Math.max(0.1, this.definition.radius * sizeScale);
+  }
+
+  private stepHitFlash(dt: number): void {
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    }
+    if (this.hitOverlay) {
+      const flashDuration = GAME_CONFIG.enemies.hitFlashDuration;
+      this.hitOverlay.alpha =
+        flashDuration > 0 && this.hitFlashTimer > 0
+          ? Math.min(1, this.hitFlashTimer / flashDuration) * 0.55
+          : 0;
+      this.hitOverlay.visible = this.hitFlashTimer > 0;
+    }
+  }
+
   private enterNextWanderState(): void {
     const def = this.definition;
     this.isWandering = !this.isWandering;
 
     if (this.isWandering) {
-      // Gently pick a nearby or random direction for slight organic wandering
       this.targetAngle = this.facingAngle + randomRange(-Math.PI * 0.85, Math.PI * 0.85);
       this.moveSpeed = randomRange(def.wanderSpeedMin, def.wanderSpeedMax);
       this.stateTimer = randomRange(def.wanderDurationMin, def.wanderDurationMax);
@@ -568,112 +621,82 @@ export class Enemy {
     }
   }
 
-  private buildBodyVisuals(): void {
-    if (!this.bodyGraphics || !this.hitOverlay || !this.bodyContainer) {
-      return;
-    }
-    const s = GEOMETRY_UNITS_PER_WORLD_UNIT;
-    const def = this.definition;
-    const r = this.radius * s;
-    const sizeScale = def.radius > 1e-4 ? this.radius / def.radius : 1;
-    const outlinePx = def.outlineWidth * sizeScale * s;
-    const innerR = Math.max(r - outlinePx, 1);
-
-    if (def.isSegmentBody || this.isChainSegment) {
-      // Plain round segment ball (same colors, darker outline, no mandibles or eyes)
-      this.bodyGraphics
-        .circle(0, 0, r)
-        .fill({ color: def.outlineColor })
-        .circle(0, 0, innerR)
-        .fill({ color: def.bodyColor });
-
-      this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
-      this.hitOverlay.visible = false;
-      this.hitOverlay.alpha = 0;
-
-      this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
+  /** Renders every layer of the active EnemyDesign in exact bottom-to-top order. */
+  private redrawDesignBody(): void {
+    if (!this.bodyGraphics || !this.hitOverlay) {
       return;
     }
 
-    if (def.segments) {
-      // Caterpillar / Worm head: round body with darker outline and two black round eyes facing +X
-      this.bodyGraphics
-        .circle(0, 0, r)
-        .fill({ color: def.outlineColor })
-        .circle(0, 0, innerR)
-        .fill({ color: def.bodyColor });
+    const g = this.bodyGraphics;
+    const hit = this.hitOverlay;
+    g.clear();
+    hit.clear();
 
-      const eyeR = Math.max(1.5, def.segments.eyeSize * sizeScale * s);
-      const eyeX = r * 0.34;
-      const eyeY = r * 0.34;
-      this.bodyGraphics
-        .circle(eyeX, -eyeY, eyeR)
-        .fill({ color: 0x1e1e1e })
-        .circle(eyeX, eyeY, eyeR)
-        .fill({ color: 0x1e1e1e });
+    const design = this.activeDesign;
+    const sizeScale = this.pose.sizeScale;
+    const geomScale = GEOMETRY_UNITS_PER_WORLD_UNIT * sizeScale;
+    const headX = this.position.x;
+    const headY = this.position.y;
+    const invSizeScale = sizeScale > 1e-4 ? 1 / sizeScale : 1;
 
-      this.hitOverlay.circle(0, 0, r).fill({ color: 0xffffff });
-      this.hitOverlay.visible = false;
-      this.hitOverlay.alpha = 0;
+    const animBase = {
+      walkPhase: this.pose.walkPhase,
+      moveIntensity: this.pose.moveIntensity,
+    };
 
-      this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
-      return;
+    for (let i = 0; i < design.elements.length; i++) {
+      const el = design.elements[i];
+      if (el.visible === false) {
+        continue;
+      }
+
+      const attachBallId = this.pose.getAttachBallIdForElement(i);
+      const ballPose: LiveBallPose | undefined = attachBallId
+        ? this.pose.ballPoseMap.get(attachBallId)
+        : undefined;
+
+      // Convert live ball position from world space into unscaled design-relative offset around head
+      const localBallX = ballPose ? (ballPose.x - headX) * invSizeScale : 0;
+      const localBallY = ballPose ? (ballPose.y - headY) * invSizeScale : 0;
+      const ballAngle = ballPose ? ballPose.angle : this.facingAngle;
+      const restX = ballPose ? ballPose.restX : this.pose.headRestX;
+      const restY = ballPose ? ballPose.restY : this.pose.headRestY;
+
+      const anim: ElementAnimationContext = {
+        walkPhase: animBase.walkPhase,
+        moveIntensity: animBase.moveIntensity,
+        elementIndex: i,
+      };
+
+      const desc = getElementDescriptor(el.kind);
+      desc.drawPixi(
+        g,
+        el,
+        restX,
+        restY,
+        ballAngle,
+        localBallX,
+        localBallY,
+        geomScale,
+        anim,
+      );
+
+      if (el.kind === 'ball') {
+        hit
+          .circle(
+            localBallX * geomScale,
+            localBallY * geomScale,
+            Math.max(0.02, el.diameter * 0.5) * geomScale,
+          )
+          .fill({ color: 0xffffff });
+      }
     }
 
-    // Shift main circle slightly forward when an abdomen segment is present so the silhouette balances around (0, 0)
-    const frontX = def.abdomen ? r * 0.14 : 0;
-
-    // Two darker rounded mandible strokes protruding forward (+X in local space)
-    const mandibleWidth = this.radius * 0.32 * s;
-    const mandibleStart = frontX + r * 0.45;
-    const mandibleEnd = frontX + r * 1.24;
-    const spreadStart = r * 0.34;
-    const spreadEnd = r * 0.25;
-
-    this.bodyGraphics
-      .moveTo(mandibleStart, -spreadStart)
-      .lineTo(mandibleEnd, -spreadEnd)
-      .stroke({
-        color: def.mandibleColor,
-        width: mandibleWidth,
-        cap: 'round',
-      })
-      .moveTo(mandibleStart, spreadStart)
-      .lineTo(mandibleEnd, spreadEnd)
-      .stroke({
-        color: def.mandibleColor,
-        width: mandibleWidth,
-        cap: 'round',
-      });
-
-    // Optional rear abdomen segment drawn behind the main round body
-    if (def.abdomen) {
-      const abdomenR = r * def.abdomen.radiusFactor;
-      const abdomenInnerR = Math.max(abdomenR - outlinePx * 0.85, 1);
-      const abdomenX = frontX - r * def.abdomen.offsetFactor;
-
-      this.bodyGraphics
-        .circle(abdomenX, 0, abdomenR)
-        .fill({ color: def.outlineColor })
-        .circle(abdomenX, 0, abdomenInnerR)
-        .fill({ color: def.bodyColor });
-
-      this.hitOverlay.circle(abdomenX, 0, abdomenR).fill({ color: 0xffffff });
+    if (this.pose.ballPoses.length === 0) {
+      hit
+        .circle(0, 0, this.radius * GEOMETRY_UNITS_PER_WORLD_UNIT)
+        .fill({ color: 0xffffff });
     }
-
-    // Main circular body: thick dark outline + grey fill
-    this.bodyGraphics
-      .circle(frontX, 0, r)
-      .fill({ color: def.outlineColor })
-      .circle(frontX, 0, innerR)
-      .fill({ color: def.bodyColor });
-
-    // Brief white flash overlay when hit
-    this.hitOverlay.circle(frontX, 0, r).fill({ color: 0xffffff });
-    this.hitOverlay.visible = false;
-    this.hitOverlay.alpha = 0;
-
-    this.bodyContainer.addChild(this.bodyGraphics, this.hitOverlay);
   }
 
   private buildHudVisuals(): void {
@@ -690,10 +713,9 @@ export class Enemy {
     const barWidth = GAME_CONFIG.enemies.hpBarWidth * s;
     const barHeight = GAME_CONFIG.enemies.hpBarHeight * s;
     const barRadius = barHeight * 0.5;
-    const barTopY = (this.radius + (def.abdomen ? 0.6 : 0.5)) * s;
+    const barTopY = (this.radius + 0.55) * s;
     const barLeftX = -barWidth * 0.5;
 
-    // Name label above health bar (left-aligned to bar, matching reference)
     const nameText = new Text({
       text: def.name,
       style: new TextStyle({
@@ -708,17 +730,14 @@ export class Enemy {
     nameText.anchor.set(0, 1);
     nameText.position.set(barLeftX + 3, barTopY - 4);
 
-    // Health bar track & dark outline
     const barBg = new Graphics();
     barBg
       .roundRect(barLeftX, barTopY, barWidth, barHeight, barRadius)
       .fill({ color: GAME_CONFIG.enemies.hpBarBgColor });
 
-    // Health bar fill (redrawn on damage)
     this.hpBarFill.position.set(barLeftX, barTopY);
     this.redrawHealthFill();
 
-    // Rarity label below health bar (right-aligned, matching reference)
     const rarityText = new Text({
       text: rarityMeta.label,
       style: new TextStyle({
@@ -734,11 +753,6 @@ export class Enemy {
     rarityText.position.set(barLeftX + barWidth - 3, barTopY + barHeight + 3);
 
     this.hudContainer.addChild(nameText, barBg, this.hpBarFill, rarityText);
-    if (this.isChainSegment) {
-      nameText.visible = false;
-      rarityText.visible = false;
-      this.hudContainer.visible = this.hp < this.maxHp;
-    }
   }
 
   private redrawHealthFill(): void {
